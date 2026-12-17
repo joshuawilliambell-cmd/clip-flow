@@ -10,7 +10,7 @@ function Person({ withWriting }: { withWriting: boolean }) {
       </title>
       <rect width="300" height="230" rx="12" fill="#efe6d6" />
       {/* wall art */}
-      <rect x="30" y="14" width="46" height="74" fill="#6b4a33" />
+      <rect x="30" y="14" width="46" height="74" fill="#f1e6cf" stroke="#8a5a36" strokeWidth="3" />
       <rect x="127" y="14" width="46" height="74" fill="#f1e6cf" stroke="#8a5a36" strokeWidth="3" />
       <rect x="224" y="14" width="46" height="74" fill="#f1e6cf" stroke="#8a5a36" strokeWidth="3" />
       {/* shirt */}
@@ -86,11 +86,10 @@ const STEPS: { title: string; body: string }[] = [
 export function WhiteboardGuide() {
   return (
     <details
-      open
       className="rounded-[var(--radius-md)] border border-[var(--ink)] bg-white p-4"
     >
       <summary className="cursor-pointer font-display text-lg">
-        How this works (start here)
+        How this works (click to open)
       </summary>
 
       <div className="mt-3 space-y-5">
