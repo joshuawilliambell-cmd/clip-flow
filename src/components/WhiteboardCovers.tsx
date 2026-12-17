@@ -24,6 +24,7 @@ import {
   type WhiteboardOptions,
 } from "@/lib/whiteboard-render";
 import { createZip } from "@/lib/zip";
+import { WhiteboardGuide } from "@/components/WhiteboardGuide";
 
 const marker = Permanent_Marker({ subsets: ["latin"], weight: "400" });
 
@@ -538,6 +539,7 @@ export function WhiteboardCovers() {
 
   return (
     <div className="space-y-6">
+      <WhiteboardGuide />
       <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--panel-soft)] p-4">
         <p className="font-display text-lg">Step 1: Your thank-you video</p>
         <p className="text-sm text-[var(--muted)]">
