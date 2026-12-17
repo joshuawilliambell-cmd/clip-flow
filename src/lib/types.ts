@@ -59,6 +59,10 @@ export type CompositionProps = {
   /** Optional Love's Team thumbnail shown for the first second. */
   introThumbnailSrc: string | null;
   introThumbnailEnabled: boolean;
+  /** Override how long the thumbnail shows (rounded up to at least one frame). */
+  introThumbnailSeconds?: number;
+  /** Draw a fake play button over the thumbnail while it is showing. */
+  introPlayButton?: boolean;
   videoVolume: number;
   musicSrc: string | null;
   musicVolume: number;

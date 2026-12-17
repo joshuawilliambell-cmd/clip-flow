@@ -36,6 +36,8 @@ export function IntroductionVideo(props: CompositionProps) {
     videoHeight,
     introThumbnailSrc,
     introThumbnailEnabled,
+    introThumbnailSeconds,
+    introPlayButton,
     videoVolume,
     musicSrc,
     musicVolume,
@@ -46,7 +48,9 @@ export function IntroductionVideo(props: CompositionProps) {
   const musicFadeFrames = Math.round(VIDEO_TEMPLATE.musicFadeSeconds * fps);
   const introFrames = Math.max(
     1,
-    Math.round(THUMBNAIL_TEMPLATE.introDurationSeconds * fps),
+    Math.round(
+      (introThumbnailSeconds ?? THUMBNAIL_TEMPLATE.introDurationSeconds) * fps,
+    ),
   );
   const showIntro =
     introThumbnailEnabled && Boolean(introThumbnailSrc);
@@ -143,7 +147,11 @@ export function IntroductionVideo(props: CompositionProps) {
 
       {showIntro && introThumbnailSrc ? (
         <Sequence from={0} durationInFrames={introFrames} layout="none">
-          <IntroThumbnail src={introThumbnailSrc} orientation={orientation} />
+          <IntroThumbnail
+            src={introThumbnailSrc}
+            orientation={orientation}
+            playButton={introPlayButton}
+          />
         </Sequence>
       ) : null}
     </AbsoluteFill>

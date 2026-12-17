@@ -468,6 +468,9 @@ export function WhiteboardCovers() {
               videoHeight: video.height,
               introThumbnailSrc: coverUrl,
               introThumbnailEnabled: true,
+              // Just the first frame: it acts as the thumbnail, not an intro.
+              introThumbnailSeconds: 0.01,
+              introPlayButton: true,
               videoVolume: voiceVolume,
               musicEnabled: musicOn,
               musicSrc: musicOn ? CHRISTMAS_SONG.src : null,
