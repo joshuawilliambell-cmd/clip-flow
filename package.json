@@ -9,9 +9,14 @@
     "lint": "next lint",
     "smoke": "node scripts-smoke-studio.mjs",
     "remotion:studio": "remotion studio src/remotion/index.ts",
-    "deploy:vercel": "vercel deploy --temporary --yes"
+    "deploy:vercel": "vercel deploy --temporary --yes",
+    "predev": "node scripts/copy-ffmpeg.mjs",
+    "prebuild": "node scripts/copy-ffmpeg.mjs"
   },
   "dependencies": {
+    "@ffmpeg/core": "^0.12.10",
+    "@ffmpeg/ffmpeg": "^0.12.15",
+    "@ffmpeg/util": "^0.12.2",
     "@remotion/bundler": "^4.0.534",
     "@remotion/cli": "^4.0.534",
     "@remotion/media": "^4.0.534",

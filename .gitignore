@@ -39,3 +39,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# in-browser ffmpeg (copied by scripts/copy-ffmpeg.mjs)
+/public/ffmpeg

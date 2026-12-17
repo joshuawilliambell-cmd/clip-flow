@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Permanent_Marker } from "next/font/google";
 import { Clapperboard, Download, ImagePlus } from "lucide-react";
+import { convertToH264Mp4 } from "@/lib/convert-video";
 import { exportIntroductionVideo } from "@/lib/export-video";
 import { defaultCompositionProps } from "@/remotion/IntroductionVideo";
 import {
@@ -38,6 +39,33 @@ type ThankYouVideo = {
   width: number;
   height: number;
 };
+
+function probeVideo(
+  url: string,
+): Promise<{ duration: number; width: number; height: number } | null> {
+  return new Promise((resolve) => {
+    const el = document.createElement("video");
+    el.preload = "metadata";
+    el.muted = true;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      const ok =
+        el.videoWidth > 0 && el.videoHeight > 0 && Number.isFinite(el.duration);
+      resolve(
+        ok
+          ? { duration: el.duration, width: el.videoWidth, height: el.videoHeight }
+          : null,
+      );
+    };
+    const timer = window.setTimeout(finish, 10000);
+    el.onloadedmetadata = finish;
+    el.onerror = finish;
+    el.src = url;
+  });
+}
 
 const PREVIEW_MAX = 1400;
 const EXPORT_MAX = 3000;
@@ -90,6 +118,8 @@ export function WhiteboardCovers() {
   const [doodles, setDoodles] = useState<Doodle[]>([]);
   const [selectedDoodle, setSelectedDoodle] = useState<string | null>(null);
   const dragDoodle = useRef<string | null>(null);
+  const [convertMessage, setConvertMessage] = useState<string | null>(null);
+  const [convertPercent, setConvertPercent] = useState(0);
   const cancelVideos = useRef(false);
   const videoFileRef = useRef<HTMLInputElement>(null);
 
@@ -234,37 +264,61 @@ export function WhiteboardCovers() {
     }
   }
 
-  function onVideoFile(file: File | undefined) {
+  async function onVideoFile(file: File | undefined) {
     if (!file) return;
-    if (!file.type.startsWith("video/")) {
+    const looksLikeVideo =
+      file.type.startsWith("video/") ||
+      /\.(mov|mp4|m4v|webm|avi|mkv)$/i.test(file.name);
+    if (!looksLikeVideo) {
       setError("Please choose a video file (MP4 or MOV).");
       return;
     }
-    const url = URL.createObjectURL(file);
-    const el = document.createElement("video");
-    el.preload = "metadata";
-    el.onloadedmetadata = () => {
-      if (!el.videoWidth || !el.videoHeight) {
-        URL.revokeObjectURL(url);
+    setError(null);
+    let finalFile: File = file;
+    let url = URL.createObjectURL(file);
+    let info = await probeVideo(url);
+
+    if (!info) {
+      // Typically an iPhone HEVC video Chrome can't decode: convert it here.
+      URL.revokeObjectURL(url);
+      setConvertPercent(0);
+      setConvertMessage("Loading the video converter…");
+      try {
+        finalFile = await convertToH264Mp4(file, (p) => {
+          setConvertMessage(p.message);
+          setConvertPercent(p.fraction);
+        });
+        url = URL.createObjectURL(finalFile);
+        info = await probeVideo(url);
+      } catch (e) {
+        console.error(e);
+        setConvertMessage(null);
         setError(
-          "This browser can't read that video. iPhone .MOV files are often in a format (HEVC) that Chrome on Windows can't play. Convert it to a standard H.264 MP4 (for example with HandBrake, or set the iPhone to Settings → Camera → Formats → Most Compatible) and upload the MP4.",
+          e instanceof Error
+            ? `Could not convert that video: ${e.message}`
+            : "Could not convert that video.",
         );
         return;
       }
-      setVideo((prev) => {
-        if (prev) URL.revokeObjectURL(prev.url);
-        return {
-          url,
-          fileName: file.name,
-          durationSeconds: el.duration,
-          width: el.videoWidth,
-          height: el.videoHeight,
-        };
-      });
-      setError(null);
-    };
-    el.onerror = () => setError("Could not open that video.");
-    el.src = url;
+      setConvertMessage(null);
+      if (!info) {
+        URL.revokeObjectURL(url);
+        setError("Could not open that video, even after converting it.");
+        return;
+      }
+    }
+
+    const finalInfo = info;
+    setVideo((prev) => {
+      if (prev) URL.revokeObjectURL(prev.url);
+      return {
+        url,
+        fileName: finalFile.name,
+        durationSeconds: finalInfo.duration,
+        width: finalInfo.width,
+        height: finalInfo.height,
+      };
+    });
   }
 
   async function makeAllVideos() {
@@ -731,14 +785,26 @@ export function WhiteboardCovers() {
             </p>
           ) : (
             <p className="text-xs text-[var(--muted)]">
-              MP4 or MOV from a folder on your computer. Each person&apos;s
-              video starts with their whiteboard cover for 1 second, then plays
-              this video.
+              MP4 or MOV from a folder on your computer, including iPhone
+              videos (those are converted automatically, which can take a
+              minute or two). Each person&apos;s video starts with their
+              whiteboard cover for 1 second, then plays this video.
             </p>
           )}
+          {convertMessage ? (
+            <div className="space-y-1">
+              <div className="h-2 w-full overflow-hidden rounded-full bg-white">
+                <div
+                  className="h-full bg-[var(--yellow)] transition-all"
+                  style={{ width: `${Math.round(convertPercent * 100)}%` }}
+                />
+              </div>
+              <p className="text-sm text-[var(--muted)]">{convertMessage}</p>
+            </div>
+          ) : null}
           <button
             type="button"
-            disabled={!image || !video || names.length === 0 || makingVideos || busy !== null}
+            disabled={!image || !video || names.length === 0 || makingVideos || busy !== null || convertMessage !== null}
             onClick={() => void makeAllVideos()}
             className="inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--primary)] px-3 py-2.5 font-semibold text-white disabled:opacity-50"
           >
