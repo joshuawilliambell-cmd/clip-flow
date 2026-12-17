@@ -133,6 +133,7 @@ export function WhiteboardCovers() {
   const dragDoodle = useRef<string | null>(null);
   const [convertMessage, setConvertMessage] = useState<string | null>(null);
   const [convertPercent, setConvertPercent] = useState(0);
+  const [convertNote, setConvertNote] = useState<string | null>(null);
   const [musicOn, setMusicOn] = useState(false);
   const [musicVolume, setMusicVolume] = useState<number>(
     VIDEO_TEMPLATE.defaultMusicVolume,
@@ -304,6 +305,7 @@ export function WhiteboardCovers() {
       return;
     }
     setError(null);
+    setConvertNote(null);
     let finalFile: File = file;
     let url = URL.createObjectURL(file);
     let info = await probeVideo(url);
@@ -314,10 +316,16 @@ export function WhiteboardCovers() {
       setConvertPercent(0);
       setConvertMessage("Loading the video converter…");
       try {
-        finalFile = await convertToH264Mp4(file, (p) => {
+        const result = await convertToH264Mp4(file, (p) => {
           setConvertMessage(p.message);
           setConvertPercent(p.fraction);
         });
+        finalFile = result.file;
+        setConvertNote(
+          `converted in ${Math.round(result.seconds)} s (${
+            result.mode === "fast" ? "fast mode" : "compatibility mode"
+          })`,
+        );
         url = URL.createObjectURL(finalFile);
         info = await probeVideo(url);
       } catch (e) {
@@ -605,6 +613,7 @@ export function WhiteboardCovers() {
             <p className="text-sm text-[var(--muted)]">
               ✓ {video.fileName} · {Math.round(video.durationSeconds)}s ·{" "}
               {video.width}×{video.height}
+              {convertNote ? ` · ${convertNote}` : ""}
             </p>
           ) : null}
         </div>

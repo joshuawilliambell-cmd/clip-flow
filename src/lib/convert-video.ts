@@ -13,72 +13,100 @@ type FFmpeg = {
   readFile(path: string): Promise<Uint8Array | string>;
   deleteFile(path: string): Promise<boolean>;
   exec(args: string[]): Promise<number>;
+  terminate(): void;
 };
 
 /**
  * Converts any video the browser can't decode (typically iPhone HEVC .MOV)
  * into a standard H.264 MP4, entirely in the browser using ffmpeg.wasm.
  * The ffmpeg files are served from /ffmpeg (copied by scripts/copy-ffmpeg.mjs).
+ *
+ * Two converters: "fast" (multi-threaded, needs cross-origin isolation) and
+ * "compatible" (single-threaded). If the fast one makes no progress for a
+ * while, we stop it and rerun with the compatible one.
  */
 
-let ffmpegPromise: Promise<FFmpeg> | null = null;
-let usedMultiThread = false;
+export type ConvertMode = "fast" | "compatible";
 
-/** True if the last conversion used the faster multi-threaded converter. */
-export function lastConversionWasMultiThreaded() {
-  return usedMultiThread;
+const LOAD_TIMEOUT_MS = 45_000;
+/** Fast mode must report progress within this long or we fall back. */
+const STALL_TIMEOUT_MS = 30_000;
+
+const instances: Partial<Record<ConvertMode, Promise<FFmpeg>>> = {};
+
+async function getFFmpeg(mode: ConvertMode): Promise<FFmpeg> {
+  const existing = instances[mode];
+  if (existing) return existing;
+  const created = (async () => {
+    const origin = window.location.origin;
+    const moduleUrl = `${origin}/ffmpeg/ffmpeg/index.js`;
+    const mod = (await import(
+      /* webpackIgnore: true */ /* turbopackIgnore: true */ moduleUrl
+    )) as { FFmpeg: new () => FFmpeg };
+    const ffmpeg = new mod.FFmpeg();
+    await ffmpeg.load(
+      mode === "fast"
+        ? {
+            classWorkerURL: `${origin}/ffmpeg/ffmpeg/worker.js`,
+            coreURL: `${origin}/ffmpeg/core-mt/ffmpeg-core.js`,
+            wasmURL: `${origin}/ffmpeg/core-mt/ffmpeg-core.wasm`,
+            workerURL: `${origin}/ffmpeg/core-mt/ffmpeg-core.worker.js`,
+          }
+        : {
+            classWorkerURL: `${origin}/ffmpeg/ffmpeg/worker.js`,
+            coreURL: `${origin}/ffmpeg/core/ffmpeg-core.js`,
+            wasmURL: `${origin}/ffmpeg/core/ffmpeg-core.wasm`,
+          },
+    );
+    return ffmpeg;
+  })();
+  instances[mode] = created;
+  created.catch(() => {
+    delete instances[mode];
+  });
+  return created;
 }
 
-async function getFFmpeg(): Promise<FFmpeg> {
-  if (!ffmpegPromise) {
-    ffmpegPromise = (async () => {
-      const moduleUrl = `${window.location.origin}/ffmpeg/ffmpeg/index.js`;
-      const mod = (await import(
-        /* webpackIgnore: true */ /* turbopackIgnore: true */ moduleUrl
-      )) as { FFmpeg: new () => FFmpeg };
-      const ffmpeg = new mod.FFmpeg();
-      const origin = window.location.origin;
-      // Multi-threaded core is several times faster but needs cross-origin
-      // isolation (set by next.config.ts on /whiteboard). Fall back if absent.
-      const multi =
-        window.crossOriginIsolated &&
-        typeof SharedArrayBuffer !== "undefined" &&
-        !new URLSearchParams(window.location.search).has("singlethread");
-      usedMultiThread = multi;
-      await ffmpeg.load(
-        multi
-          ? {
-              classWorkerURL: `${origin}/ffmpeg/ffmpeg/worker.js`,
-              coreURL: `${origin}/ffmpeg/core-mt/ffmpeg-core.js`,
-              wasmURL: `${origin}/ffmpeg/core-mt/ffmpeg-core.wasm`,
-              workerURL: `${origin}/ffmpeg/core-mt/ffmpeg-core.worker.js`,
-            }
-          : {
-              classWorkerURL: `${origin}/ffmpeg/ffmpeg/worker.js`,
-              coreURL: `${origin}/ffmpeg/core/ffmpeg-core.js`,
-              wasmURL: `${origin}/ffmpeg/core/ffmpeg-core.wasm`,
-            },
-      );
-      return ffmpeg;
-    })().catch((e) => {
-      ffmpegPromise = null;
-      throw e;
-    });
-  }
-  return ffmpegPromise;
+function discard(mode: ConvertMode) {
+  const p = instances[mode];
+  delete instances[mode];
+  void p?.then((f) => f.terminate()).catch(() => undefined);
 }
 
 export type ConvertProgress = { fraction: number; message: string };
 
-export async function convertToH264Mp4(
+export type ConvertResult = {
+  file: File;
+  seconds: number;
+  mode: ConvertMode;
+  /** True when the fast converter stalled and the compatible one finished. */
+  fellBack: boolean;
+};
+
+class StallError extends Error {}
+
+async function runOnce(
+  mode: ConvertMode,
   file: File,
   onProgress: (p: ConvertProgress) => void,
+  startedAt: number,
 ): Promise<File> {
   onProgress({ fraction: 0, message: "Loading the video converter…" });
-  const ffmpeg = await getFFmpeg();
+  const ffmpeg = await Promise.race([
+    getFFmpeg(mode),
+    new Promise<never>((_, reject) =>
+      window.setTimeout(
+        () => reject(new StallError("converter did not load")),
+        LOAD_TIMEOUT_MS,
+      ),
+    ),
+  ]);
 
-  const startedAt = Date.now();
+  let lastProgressAt = Date.now();
+  let gotProgress = false;
   const handler = ({ progress }: { progress: number }) => {
+    gotProgress = true;
+    lastProgressAt = Date.now();
     const f = Math.min(0.99, Math.max(0, progress));
     const elapsed = (Date.now() - startedAt) / 1000;
     let eta = "";
@@ -98,10 +126,29 @@ export async function convertToH264Mp4(
 
   const inName = "input-video";
   const outName = "output.mp4";
+  let watchdog: number | undefined;
   try {
-    onProgress({ fraction: 0, message: "Converting your video… 0%" });
+    onProgress({ fraction: 0, message: "Preparing your video… 0%" });
     await ffmpeg.writeFile(inName, new Uint8Array(await file.arrayBuffer()));
-    const code = await ffmpeg.exec([
+    onProgress({ fraction: 0, message: "Converting your video… 0%" });
+    lastProgressAt = Date.now();
+
+    const stalled =
+      mode === "fast"
+        ? new Promise<never>((_, reject) => {
+            watchdog = window.setInterval(() => {
+              if (Date.now() - lastProgressAt > STALL_TIMEOUT_MS) {
+                reject(
+                  new StallError(
+                    gotProgress ? "conversion stalled" : "conversion never started",
+                  ),
+                );
+              }
+            }, 2000);
+          })
+        : null;
+
+    const exec = ffmpeg.exec([
       // Skipping the in-loop filter on non-reference frames speeds up decoding
       // of big HEVC clips with no visible difference.
       "-skip_loop_filter",
@@ -126,13 +173,16 @@ export async function convertToH264Mp4(
       "+faststart",
       outName,
     ]);
+    const code = await (stalled ? Promise.race([exec, stalled]) : exec);
     if (code !== 0) throw new Error("The converter could not read that video.");
+
     const data = (await ffmpeg.readFile(outName)) as Uint8Array;
     const copy = new Uint8Array(data.byteLength);
     copy.set(data);
     const base = file.name.replace(/\.[^.]+$/, "") || "video";
     return new File([copy], `${base}.mp4`, { type: "video/mp4" });
   } finally {
+    if (watchdog !== undefined) window.clearInterval(watchdog);
     ffmpeg.off("progress", handler);
     try {
       await ffmpeg.deleteFile(inName);
@@ -141,4 +191,46 @@ export async function convertToH264Mp4(
       await ffmpeg.deleteFile(outName);
     } catch {}
   }
+}
+
+export async function convertToH264Mp4(
+  file: File,
+  onProgress: (p: ConvertProgress) => void,
+): Promise<ConvertResult> {
+  const startedAt = Date.now();
+  const canUseFast =
+    typeof window !== "undefined" &&
+    window.crossOriginIsolated &&
+    typeof SharedArrayBuffer !== "undefined" &&
+    !new URLSearchParams(window.location.search).has("singlethread");
+
+  if (canUseFast) {
+    try {
+      const out = await runOnce("fast", file, onProgress, startedAt);
+      return {
+        file: out,
+        seconds: (Date.now() - startedAt) / 1000,
+        mode: "fast",
+        fellBack: false,
+      };
+    } catch (e) {
+      if (!(e instanceof StallError)) throw e;
+      // The fast converter hung: stop it and use the compatible one.
+      discard("fast");
+      onProgress({
+        fraction: 0,
+        message:
+          "The fast converter didn't start on this computer. Switching to compatibility mode (slower)…",
+      });
+    }
+  }
+
+  const retryStart = Date.now();
+  const out = await runOnce("compatible", file, onProgress, retryStart);
+  return {
+    file: out,
+    seconds: (Date.now() - startedAt) / 1000,
+    mode: "compatible",
+    fellBack: canUseFast,
+  };
 }
