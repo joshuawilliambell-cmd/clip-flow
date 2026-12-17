@@ -244,6 +244,13 @@ export function WhiteboardCovers() {
     const el = document.createElement("video");
     el.preload = "metadata";
     el.onloadedmetadata = () => {
+      if (!el.videoWidth || !el.videoHeight) {
+        URL.revokeObjectURL(url);
+        setError(
+          "This browser can't read that video. iPhone .MOV files are often in a format (HEVC) that Chrome on Windows can't play. Convert it to a standard H.264 MP4 (for example with HandBrake, or set the iPhone to Settings → Camera → Formats → Most Compatible) and upload the MP4.",
+        );
+        return;
+      }
       setVideo((prev) => {
         if (prev) URL.revokeObjectURL(prev.url);
         return {
