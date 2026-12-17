@@ -111,7 +111,7 @@ function canvasToBlob(
 export function WhiteboardCovers() {
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   const [quad, setQuad] = useState<Quad>(DEFAULT_QUAD);
-  const [namesText, setNamesText] = useState("Jim\nJohn\nBob");
+  const [namesText, setNamesText] = useState("");
   const [selected, setSelected] = useState(0);
   const [greeting, setGreeting] = useState("Merry Christmas");
   const [color, setColor] = useState(INK_COLORS.find((c) => c.label === "Green")!.value);
@@ -203,7 +203,7 @@ export function WhiteboardCovers() {
         const out = renderWhiteboardCover(
           image,
           quad,
-          options(activeName),
+          options(activeName || "Name"),
           PREVIEW_MAX,
         );
         canvas.width = out.width;
@@ -750,6 +750,7 @@ export function WhiteboardCovers() {
             value={namesText}
             onChange={(e) => setNamesText(e.target.value)}
             rows={6}
+            placeholder={"Type each first name here, for example:\nJim\nJohn\nBob"}
             className="mt-1 w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] px-3 py-2 font-normal"
           />
         </label>
