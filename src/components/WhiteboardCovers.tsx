@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Permanent_Marker } from "next/font/google";
-import { Clapperboard, Download, ImagePlus, Music2, Pause, Play } from "lucide-react";
+import { Clapperboard, ImagePlus, Music2, Pause, Play } from "lucide-react";
 import { createQuietAudio, type QuietAudio } from "@/lib/quiet-audio";
 import { VIDEO_TEMPLATE } from "@/lib/template";
 import { convertToH264Mp4 } from "@/lib/convert-video";
@@ -78,7 +78,6 @@ const CHRISTMAS_SONG = {
 const MUSIC_SAMPLE_SECONDS = 30;
 
 const PREVIEW_MAX = 1400;
-const EXPORT_MAX = 3000;
 
 function safeFileName(name: string) {
   return name.replace(/[\\/:*?"<>|]+/g, "").trim() || "customer";
@@ -117,10 +116,8 @@ export function WhiteboardCovers() {
   const [greeting, setGreeting] = useState("Merry Christmas");
   const [color, setColor] = useState(INK_COLORS.find((c) => c.label === "Green")!.value);
   const [sizeScale, setSizeScale] = useState(1);
-  const [format, setFormat] = useState<"png" | "jpg">("png");
   const [showCorners, setShowCorners] = useState(true);
   const [fontReady, setFontReady] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [video, setVideo] = useState<ThankYouVideo | null>(null);
   const [videoProgress, setVideoProgress] = useState<string | null>(null);
@@ -252,48 +249,6 @@ export function WhiteboardCovers() {
     const p = pointFromEvent(e);
     if (!p) return;
     setQuad((q) => q.map((c, idx) => (idx === i ? p : c)) as Quad);
-  }
-
-  const mime = format === "png" ? "image/png" : "image/jpeg";
-
-  async function downloadOne() {
-    if (!image || !activeName) return;
-    setBusy("Preparing image…");
-    try {
-      const out = renderWhiteboardCover(image, quad, options(activeName), EXPORT_MAX);
-      const blob = await canvasToBlob(out, mime, 0.92);
-      downloadBlob(blob, `${safeFileName(activeName)}.${format}`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Download failed.");
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function downloadAll() {
-    if (!image || names.length === 0) return;
-    try {
-      const entries = [];
-      const used = new Set<string>();
-      for (let i = 0; i < names.length; i++) {
-        setBusy(`Creating ${i + 1} of ${names.length}…`);
-        await new Promise((r) => window.setTimeout(r, 20));
-        const out = renderWhiteboardCover(image, quad, options(names[i]), EXPORT_MAX);
-        const blob = await canvasToBlob(out, mime, 0.92);
-        let base = safeFileName(names[i]);
-        while (used.has(base.toLowerCase())) base += "-2";
-        used.add(base.toLowerCase());
-        entries.push({
-          name: `${base}.${format}`,
-          data: new Uint8Array(await blob.arrayBuffer()),
-        });
-      }
-      downloadBlob(createZip(entries), "thank-you-covers.zip");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Download failed.");
-    } finally {
-      setBusy(null);
-    }
   }
 
   async function onVideoFile(file: File | undefined) {
@@ -953,39 +908,11 @@ export function WhiteboardCovers() {
           />
         </label>
 
-        <div className="flex items-center gap-3 text-sm font-semibold">
-          File type
-          <select
-            value={format}
-            onChange={(e) => setFormat(e.target.value as "png" | "jpg")}
-            className="rounded-[var(--radius-sm)] border border-[var(--border-strong)] px-2 py-1 font-normal"
-          >
-            <option value="png">PNG</option>
-            <option value="jpg">JPG (smaller)</option>
-          </select>
-        </div>
-
-        <div className="space-y-2">
-          <button
-            type="button"
-            disabled={!image || !activeName || busy !== null}
-            onClick={() => void downloadOne()}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--primary)] px-3 py-2.5 font-semibold text-white disabled:opacity-50"
-          >
-            <Download className="h-4 w-4" />
-            Cover image only: {activeName ? `“${activeName}”` : "download"}
-          </button>
-          <button
-            type="button"
-            disabled={!image || names.length === 0 || busy !== null}
-            onClick={() => void downloadAll()}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-white px-3 py-2.5 font-semibold disabled:opacity-50"
-          >
-            <Download className="h-4 w-4" />
-            All {names.length || ""} cover images (ZIP)
-          </button>
-          {busy ? <p className="text-sm text-[var(--muted)]">{busy}</p> : null}
-        </div>
+        <p className="rounded-[var(--radius-sm)] bg-white/70 p-3 text-sm text-[var(--muted)]">
+          When your artwork looks right, you&apos;re done here. Each name&apos;s
+          cover is applied automatically as the first frame of that
+          person&apos;s video in Step 4.
+        </p>
       </div>
       </div>
 
@@ -1124,7 +1051,7 @@ export function WhiteboardCovers() {
         ) : null}
           <button
             type="button"
-            disabled={!image || !video || names.length === 0 || makingVideos || busy !== null || convertMessage !== null}
+            disabled={!image || !video || names.length === 0 || makingVideos || convertMessage !== null}
             onClick={() => void makeAllVideos()}
             className="inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--primary)] px-3 py-2.5 font-semibold text-white disabled:opacity-50"
           >
