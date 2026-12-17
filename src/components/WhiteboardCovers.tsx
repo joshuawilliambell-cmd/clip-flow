@@ -134,6 +134,7 @@ export function WhiteboardCovers() {
   const [convertMessage, setConvertMessage] = useState<string | null>(null);
   const [convertPercent, setConvertPercent] = useState(0);
   const [convertNote, setConvertNote] = useState<string | null>(null);
+  const [convertDetail, setConvertDetail] = useState<string | null>(null);
   const [musicOn, setMusicOn] = useState(false);
   const [musicVolume, setMusicVolume] = useState<number>(
     VIDEO_TEMPLATE.defaultMusicVolume,
@@ -319,6 +320,7 @@ export function WhiteboardCovers() {
         const result = await convertToH264Mp4(file, (p) => {
           setConvertMessage(p.message);
           setConvertPercent(p.fraction);
+          setConvertDetail(p.detail ?? null);
         });
         finalFile = result.file;
         setConvertNote(
@@ -331,6 +333,7 @@ export function WhiteboardCovers() {
       } catch (e) {
         console.error(e);
         setConvertMessage(null);
+        setConvertDetail(null);
         setError(
           e instanceof Error
             ? `Could not convert that video: ${e.message}`
@@ -339,6 +342,7 @@ export function WhiteboardCovers() {
         return;
       }
       setConvertMessage(null);
+      setConvertDetail(null);
       if (!info) {
         URL.revokeObjectURL(url);
         setError("Could not open that video, even after converting it.");
@@ -626,6 +630,9 @@ export function WhiteboardCovers() {
               />
             </div>
             <p className="text-sm text-[var(--muted)]">{convertMessage}</p>
+            {convertDetail ? (
+              <p className="text-xs text-[var(--muted)]">{convertDetail}</p>
+            ) : null}
           </div>
         ) : null}
         {error ? (

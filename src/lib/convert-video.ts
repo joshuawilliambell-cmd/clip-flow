@@ -9,6 +9,8 @@ type FFmpeg = {
   }): Promise<boolean>;
   on(event: "progress", cb: (e: { progress: number; time: number }) => void): void;
   off(event: "progress", cb: (e: { progress: number; time: number }) => void): void;
+  on(event: "log", cb: (e: { type: string; message: string }) => void): void;
+  off(event: "log", cb: (e: { type: string; message: string }) => void): void;
   writeFile(path: string, data: Uint8Array): Promise<boolean>;
   readFile(path: string): Promise<Uint8Array | string>;
   deleteFile(path: string): Promise<boolean>;
@@ -73,7 +75,12 @@ function discard(mode: ConvertMode) {
   void p?.then((f) => f.terminate()).catch(() => undefined);
 }
 
-export type ConvertProgress = { fraction: number; message: string };
+export type ConvertProgress = {
+  fraction: number;
+  message: string;
+  /** Live technical detail (input format, frames done, speed). */
+  detail?: string;
+};
 
 export type ConvertResult = {
   file: File;
@@ -117,12 +124,40 @@ async function runOnce(
           ? ` · about ${Math.round(left / 60)} min left`
           : ` · about ${left} sec left`;
     }
-    onProgress({
-      fraction: f,
-      message: `Converting your video… ${Math.round(f * 100)}%${eta}`,
-    });
+    lastFraction = f;
+    lastMessage = `Converting your video… ${Math.round(f * 100)}%${eta}`;
+    render();
   };
   ffmpeg.on("progress", handler);
+
+  // Live detail so the user (and we) can tell "slow" from "stuck".
+  let inputInfo = "";
+  let framesInfo = "";
+  const modeLabel = mode === "fast" ? "fast mode" : "compatibility mode";
+  const render = () => {
+    const secs = Math.round((Date.now() - startedAt) / 1000);
+    onProgress({
+      fraction: lastFraction,
+      message: lastMessage,
+      detail: [inputInfo, framesInfo, `${modeLabel}`, `${secs} s elapsed`]
+        .filter(Boolean)
+        .join(" · "),
+    });
+  };
+  let lastFraction = 0;
+  let lastMessage = "Converting your video… 0%";
+  const logHandler = ({ message }: { message: string }) => {
+    if (/Stream #0:\d.*Video:/.test(message) && !inputInfo) {
+      const codec = message.match(/Video: (\w+)/)?.[1];
+      const size = message.match(/\b(\d{3,5}x\d{3,5})\b/)?.[1];
+      const fps = message.match(/([\d.]+) fps/)?.[1];
+      inputInfo = [codec, size, fps ? `${fps} fps` : ""].filter(Boolean).join(" ");
+    }
+    const stats = message.match(/frame=\s*(\d+)\s+fps=\s*([\d.]+)/);
+    if (stats) framesInfo = `${stats[1]} frames done, ${stats[2]} fps`;
+  };
+  ffmpeg.on("log", logHandler);
+  const heartbeat = window.setInterval(render, 1000);
 
   const inName = "input-video";
   const outName = "output.mp4";
@@ -165,10 +200,9 @@ async function runOnce(
       "23",
       "-pix_fmt",
       "yuv420p",
+      // iPhone audio is already AAC: copy it (re-encoding AAC hangs in the wasm build).
       "-c:a",
-      "aac",
-      "-b:a",
-      "128k",
+      "copy",
       "-movflags",
       "+faststart",
       outName,
@@ -183,7 +217,9 @@ async function runOnce(
     return new File([copy], `${base}.mp4`, { type: "video/mp4" });
   } finally {
     if (watchdog !== undefined) window.clearInterval(watchdog);
+    window.clearInterval(heartbeat);
     ffmpeg.off("progress", handler);
+    ffmpeg.off("log", logHandler);
     try {
       await ffmpeg.deleteFile(inName);
     } catch {}
