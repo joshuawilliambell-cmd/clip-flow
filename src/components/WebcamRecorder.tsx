@@ -20,7 +20,8 @@ import { WebcamTeleprompterOverlay } from "@/components/WebcamTeleprompterOverla
 import { useIsLandscape, useIsMobile } from "@/hooks/useIsMobile";
 import { claimStudioCamera } from "@/lib/camera-events";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
-import { useStudio } from "@/lib/studio-context";
+import { useStudioOptional } from "@/lib/studio-context";
+import type { VideoOrientation } from "@/lib/template";
 import {
   frameAspectClass,
   orientationLabel,
@@ -34,6 +35,10 @@ type WebcamRecorderProps = {
   ) => Promise<void> | void;
   onError?: (message: string) => void;
   disabled?: boolean;
+  /** Override the studio video format (used outside the studio, e.g. whiteboard page). */
+  orientation?: VideoOrientation;
+  /** Show the script teleprompter + Follow My Voice (default true). */
+  teleprompter?: boolean;
 };
 
 type Phase = "idle" | "preview" | "recording" | "review";
@@ -199,12 +204,28 @@ async function openCameraStream(
     : new Error("Could not open the camera.");
 }
 
+function NoScriptCard() {
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+      <p className="text-lg font-bold">Say your thank-you message</p>
+      <p className="text-sm text-white/80">
+        Look at the camera lens, smile, and talk naturally. Keep it short and
+        friendly.
+      </p>
+    </div>
+  );
+}
+
 export function WebcamRecorder({
   onCaptured,
   onError,
   disabled,
+  orientation,
+  teleprompter = true,
 }: WebcamRecorderProps) {
-  const { videoOrientation } = useStudio();
+  const studio = useStudioOptional();
+  const videoOrientation: VideoOrientation =
+    orientation ?? studio?.videoOrientation ?? "landscape";
   const wantLandscape = videoOrientation === "landscape";
   const isMobile = useIsMobile();
   const isLandscape = useIsLandscape();
@@ -741,18 +762,29 @@ export function WebcamRecorder({
           </div>
         </div>
         <HelpTip title="Record With Camera" size="lg">
-          <p>
-            <strong>Best way to record:</strong> use your computer webcam or
-            phone camera right here with the on-screen teleprompter. The script
-            stays near the lens so you can look natural while you read.
-          </p>
-          <p>
-            <strong>Look toward the camera:</strong> on a computer or laptop,
-            scroll so the script is near the <strong>top of your screen</strong>
-            , close to the webcam. Your eyes follow the words left to right up
-            there — so you look at the camera, not down at the middle of the
-            monitor.
-          </p>
+          {teleprompter ? (
+            <>
+              <p>
+                <strong>Best way to record:</strong> use your computer webcam
+                or phone camera right here with the on-screen teleprompter. The
+                script stays near the lens so you can look natural while you
+                read.
+              </p>
+              <p>
+                <strong>Look toward the camera:</strong> on a computer or
+                laptop, scroll so the script is near the{" "}
+                <strong>top of your screen</strong>, close to the webcam. Your
+                eyes follow the words left to right up there — so you look at
+                the camera, not down at the middle of the monitor.
+              </p>
+            </>
+          ) : (
+            <p>
+              <strong>Best way to record:</strong> use your computer webcam or
+              phone camera right here. Look at the camera lens (not the
+              screen) so it feels like you are talking to your customer.
+            </p>
+          )}
           <p>
             <strong>Video quality:</strong> pick Standard, High, or Highest
             before you record. Highest is recommended. Teammate photos are
@@ -764,26 +796,43 @@ export function WebcamRecorder({
             Starts on the <strong>selfie (front) camera</strong>. Tap{" "}
             <strong>Flip</strong> to switch to the rear camera.
           </p>
-          <p>
-            <strong>Follow My Voice</strong> listens as you speak and scrolls the
-            script for you. Then Start Recording for the real take. While
-            recording you can Pause or Stop.
-          </p>
-          <p>
-            Script text is only for you while you talk — it is not saved into
-            the video file.
-          </p>
+          {teleprompter ? (
+            <>
+              <p>
+                <strong>Follow My Voice</strong> listens as you speak and
+                scrolls the script for you. Then Start Recording for the real
+                take. While recording you can Pause or Stop.
+              </p>
+              <p>
+                Script text is only for you while you talk — it is not saved
+                into the video file.
+              </p>
+            </>
+          ) : (
+            <p>
+              When you are ready, press Start Recording. While recording you
+              can Pause or Stop.
+            </p>
+          )}
         </HelpTip>
       </div>
 
       <div className="how-banner mt-4">
-        <strong>Record here</strong> with your camera and teleprompter — works
+        <strong>Record here</strong> with your camera{teleprompter ? " and teleprompter" : ""} — works
         with a <strong>computer webcam</strong> or your <strong>phone
         camera</strong>. Selfie opens first; use <strong>Flip</strong> to
-        switch. Prefer the phone&apos;s built-in Camera app instead? See{" "}
-        <strong>Recording Tips → Phone Camera</strong>, then upload the file.
+        switch. Prefer the phone&apos;s built-in Camera app instead?{" "}
+        {teleprompter ? (
+          <>
+            See <strong>Recording Tips → Phone Camera</strong>, then upload the
+            file.
+          </>
+        ) : (
+          <>Record there, then use the upload button below.</>
+        )}
       </div>
 
+      {teleprompter ? (
       <div className="how-banner mt-3">
         <strong>Recording tip — look at the camera:</strong> On a computer or
         laptop, scroll this page so the teleprompter words sit near the{" "}
@@ -792,14 +841,14 @@ export function WebcamRecorder({
         not down at the middle of the screen. That makes the video feel more
         natural.
       </div>
+      ) : null}
 
       <PanelSteps
         className="mt-4"
         steps={[
           <>
             Match <strong>{orientationLabel(videoOrientation)}</strong>. On a
-            computer, scroll so the script is near the top of the screen (close
-            to the webcam). On a phone, hold it upright (portrait) or sideways
+            computer, {teleprompter ? "scroll so the script is near the top of the screen (close to the webcam). " : "look at the webcam. "}On a phone, hold it upright (portrait) or sideways
             (landscape). Frame waist to top of head.
           </>,
           <>
@@ -808,7 +857,11 @@ export function WebcamRecorder({
             if you need it.
           </>,
           <>
-            <strong>Follow My Voice</strong>, then{" "}
+            {teleprompter ? (
+              <>
+                <strong>Follow My Voice</strong>, then{" "}
+              </>
+            ) : null}
             <strong>Start Recording</strong>. Use Pause or Stop anytime.
           </>,
         ]}
@@ -888,7 +941,7 @@ export function WebcamRecorder({
       {live ? (
         <div className="mt-4 space-y-4">
           {/* Desktop-only coaching (mobile uses the fullscreen studio). */}
-          {!mobileStudio ? (
+          {!teleprompter ? null : !mobileStudio ? (
             phase === "preview" ? (
               <div className="how-banner space-y-2">
                 <p>
@@ -960,11 +1013,15 @@ export function WebcamRecorder({
                   }}
                 >
                   <div className="min-h-0 overflow-hidden border-b border-white/20 bg-black">
-                    <WebcamTeleprompterOverlay
-                      active={live}
-                      recording={phase === "recording"}
-                      forceMobile
-                    />
+                    {teleprompter ? (
+                      <WebcamTeleprompterOverlay
+                        active={live}
+                        recording={phase === "recording"}
+                        forceMobile
+                      />
+                    ) : (
+                      <NoScriptCard />
+                    )}
                   </div>
 
                   <div className="relative min-h-[40%] bg-black">
@@ -1084,10 +1141,12 @@ export function WebcamRecorder({
                       mirrorPreview && "scale-x-[-1]",
                     )}
                   />
-                  <WebcamTeleprompterOverlay
-                    active={live}
-                    recording={phase === "recording"}
-                  />
+                  {teleprompter ? (
+                    <WebcamTeleprompterOverlay
+                      active={live}
+                      recording={phase === "recording"}
+                    />
+                  ) : null}
                   {cameraChrome}
                 </div>
               </div>

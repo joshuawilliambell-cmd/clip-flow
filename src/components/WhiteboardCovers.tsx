@@ -25,6 +25,7 @@ import {
 } from "@/lib/whiteboard-render";
 import { createZip } from "@/lib/zip";
 import { WhiteboardGuide } from "@/components/WhiteboardGuide";
+import { WebcamRecorder } from "@/components/WebcamRecorder";
 
 const marker = Permanent_Marker({ subsets: ["latin"], weight: "400" });
 
@@ -45,6 +46,7 @@ type ThankYouVideo = {
 
 function probeVideo(
   url: string,
+  durationHint?: number,
 ): Promise<{ duration: number; width: number; height: number } | null> {
   return new Promise((resolve) => {
     const el = document.createElement("video");
@@ -55,11 +57,16 @@ function probeVideo(
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
+      // Webcam recordings (MediaRecorder .webm) report an infinite duration.
+      const duration = Number.isFinite(el.duration) ? el.duration : durationHint;
       const ok =
-        el.videoWidth > 0 && el.videoHeight > 0 && Number.isFinite(el.duration);
+        el.videoWidth > 0 &&
+        el.videoHeight > 0 &&
+        typeof duration === "number" &&
+        Number.isFinite(duration);
       resolve(
         ok
-          ? { duration: el.duration, width: el.videoWidth, height: el.videoHeight }
+          ? { duration, width: el.videoWidth, height: el.videoHeight }
           : null,
       );
     };
@@ -121,6 +128,9 @@ export function WhiteboardCovers() {
   const [fontReady, setFontReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [video, setVideo] = useState<ThankYouVideo | null>(null);
+  const [recordOrientation, setRecordOrientation] = useState<
+    "landscape" | "portrait"
+  >("landscape");
   const [videoProgress, setVideoProgress] = useState<string | null>(null);
   const [videoPercent, setVideoPercent] = useState(0);
   const [borderOn, setBorderOn] = useState(false);
@@ -140,6 +150,9 @@ export function WhiteboardCovers() {
   const [sampling, setSampling] = useState(false);
   const [voiceVolume, setVoiceVolume] = useState(1);
   const playerRef = useRef<HTMLVideoElement>(null);
+  /** Seconds cut from the start / end of the video (simple trim). */
+  const [trimStart, setTrimStart] = useState(0);
+  const [trimEnd, setTrimEnd] = useState(0);
   const mixRef = useRef<QuietAudio | null>(null);
   const sampleRef = useRef<QuietAudio | null>(null);
   const sampleTimer = useRef<number | null>(null);
@@ -252,7 +265,7 @@ export function WhiteboardCovers() {
     setQuad((q) => q.map((c, idx) => (idx === i ? p : c)) as Quad);
   }
 
-  async function onVideoFile(file: File | undefined) {
+  async function onVideoFile(file: File | undefined, durationHint?: number) {
     if (!file) return;
     const looksLikeVideo =
       file.type.startsWith("video/") ||
@@ -265,7 +278,7 @@ export function WhiteboardCovers() {
     setConvertNote(null);
     let finalFile: File = file;
     let url = URL.createObjectURL(file);
-    let info = await probeVideo(url);
+    let info = await probeVideo(url, durationHint);
 
     if (!info) {
       // Typically an iPhone HEVC video Chrome can't decode: convert it here.
@@ -285,7 +298,7 @@ export function WhiteboardCovers() {
           })`,
         );
         url = URL.createObjectURL(finalFile);
-        info = await probeVideo(url);
+        info = await probeVideo(url, durationHint);
       } catch (e) {
         console.error(e);
         setConvertMessage(null);
@@ -307,6 +320,8 @@ export function WhiteboardCovers() {
     }
 
     const finalInfo = info;
+    setTrimStart(0);
+    setTrimEnd(0);
     setVideo((prev) => {
       if (prev) URL.revokeObjectURL(prev.url);
       return {
@@ -317,6 +332,37 @@ export function WhiteboardCovers() {
         height: finalInfo.height,
       };
     });
+  }
+
+  const MIN_KEEP = 2;
+  const keepSeconds = video
+    ? Math.max(0, video.durationSeconds - trimStart - trimEnd)
+    : 0;
+
+  function nudgeTrim(edge: "start" | "end", delta: number) {
+    if (!video) return;
+    const player = playerRef.current;
+    if (edge === "start") {
+      const next = Math.min(
+        Math.max(0, trimStart + delta),
+        Math.max(0, video.durationSeconds - trimEnd - MIN_KEEP),
+      );
+      setTrimStart(next);
+      if (player) player.currentTime = next;
+    } else {
+      const next = Math.min(
+        Math.max(0, trimEnd + delta),
+        Math.max(0, video.durationSeconds - trimStart - MIN_KEEP),
+      );
+      setTrimEnd(next);
+      if (player) {
+        // Jump to just before the new end so the cut can be checked.
+        player.currentTime = Math.max(
+          trimStart,
+          video.durationSeconds - next - 2,
+        );
+      }
+    }
   }
 
   function stopSample() {
@@ -416,8 +462,11 @@ export function WhiteboardCovers() {
             {
               ...defaultCompositionProps,
               videoSrc: video.url,
-              trimStartSeconds: 0,
-              durationInSeconds: video.durationSeconds,
+              trimStartSeconds: trimStart,
+              durationInSeconds: Math.max(
+                MIN_KEEP,
+                video.durationSeconds - trimStart - trimEnd,
+              ),
               photos: [],
               orientation,
               videoWidth: video.width,
@@ -543,11 +592,46 @@ export function WhiteboardCovers() {
       <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--panel-soft)] p-4">
         <p className="font-display text-lg">Step 1: Your thank-you video</p>
         <p className="text-sm text-[var(--muted)]">
-          Start here. Upload the video you&apos;ll reuse for every person. iPhone
-          videos are converted automatically in the background (this can take a
-          minute or two), so you can keep working on the photo below while it
-          runs. Keep this page open.
+          Start here. Record your video with your camera, or upload one you
+          already have. This one video is reused for every person. iPhone videos
+          are converted automatically in the background (this can take a minute
+          or two), so you can keep working on the photo below while it runs.
+          Keep this page open.
         </p>
+        {!video ? (
+          <div className="space-y-3 pt-1">
+            <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+              Video shape:
+              {(["landscape", "portrait"] as const).map((o) => (
+                <button
+                  key={o}
+                  type="button"
+                  onClick={() => setRecordOrientation(o)}
+                  className={`rounded-[var(--radius-md)] border border-[var(--ink)] px-3 py-1.5 ${
+                    recordOrientation === o ? "bg-[var(--yellow)]" : "bg-white"
+                  }`}
+                >
+                  {o === "landscape" ? "Landscape 16:9" : "Portrait 4:3"}
+                </button>
+              ))}
+            </div>
+            <WebcamRecorder
+              teleprompter={false}
+              orientation={recordOrientation}
+              disabled={convertMessage !== null}
+              onError={setError}
+              onCaptured={async (file, options) => {
+                setError(null);
+                await onVideoFile(file, options?.durationHintSeconds);
+              }}
+            />
+            <div className="flex items-center gap-3 px-1">
+              <div className="h-0.5 flex-1 bg-[var(--ink)]" />
+              <p className="text-lg font-bold">or</p>
+              <div className="h-0.5 flex-1 bg-[var(--ink)]" />
+            </div>
+          </div>
+        ) : null}
         <p className="text-sm text-[var(--muted)]">
           Tip: to skip conversion entirely, set your iPhone to Settings → Camera
           → Formats → <strong>Most Compatible</strong> before recording.
@@ -942,9 +1026,22 @@ export function WhiteboardCovers() {
                   maxHeight: "28rem",
                 }}
                 onPlay={(e) => {
-                  e.currentTarget.volume = voiceVolume;
-                  if (e.currentTarget.currentTime < 0.5) stopMix();
+                  const el = e.currentTarget;
+                  const endAt = video.durationSeconds - trimEnd;
+                  if (el.currentTime < trimStart || el.currentTime >= endAt - 0.1) {
+                    el.currentTime = trimStart;
+                  }
+                  el.volume = voiceVolume;
+                  if (el.currentTime - trimStart < 0.5) stopMix();
                   startMix();
+                }}
+                onTimeUpdate={(e) => {
+                  const el = e.currentTarget;
+                  if (el.currentTime >= video.durationSeconds - trimEnd - 0.05) {
+                    el.pause();
+                    el.currentTime = trimStart;
+                    stopMix();
+                  }
                 }}
                 onPause={pauseMix}
                 onEnded={stopMix}
@@ -956,6 +1053,37 @@ export function WhiteboardCovers() {
                   : "Upload your video in Step 1 and it will play here."}
               </div>
             )}
+            {video ? (
+              <div className="mt-3 space-y-2">
+                <p className="text-sm font-semibold">Trim your video</p>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { label: "Cut Start +1s", title: "Remove 1 second from the beginning", edge: "start" as const, d: 1, off: video.durationSeconds - trimStart - trimEnd <= MIN_KEEP },
+                    { label: "Undo Start −1s", title: "Put 1 second back at the beginning", edge: "start" as const, d: -1, off: trimStart <= 0 },
+                    { label: "Cut End +1s", title: "Remove 1 second from the end", edge: "end" as const, d: 1, off: video.durationSeconds - trimStart - trimEnd <= MIN_KEEP },
+                    { label: "Undo End −1s", title: "Put 1 second back at the end", edge: "end" as const, d: -1, off: trimEnd <= 0 },
+                  ].map((b) => (
+                    <button
+                      key={b.label}
+                      type="button"
+                      title={b.title}
+                      disabled={b.off}
+                      onClick={() => nudgeTrim(b.edge, b.d)}
+                      className="rounded-[var(--radius-md)] border border-[var(--ink)] bg-white px-2.5 py-1.5 text-xs font-semibold disabled:opacity-40"
+                    >
+                      {b.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs text-[var(--muted)]">
+                  Keeping {keepSeconds.toFixed(1)} s of{" "}
+                  {video.durationSeconds.toFixed(1)} s
+                  {trimStart > 0 ? ` · cut ${trimStart.toFixed(0)} s from start` : ""}
+                  {trimEnd > 0 ? ` · cut ${trimEnd.toFixed(0)} s from end` : ""}
+                  . Play it to check; the videos are made with this trim.
+                </p>
+              </div>
+            ) : null}
           </div>
           <div className="space-y-3">
             <label className="block text-sm font-semibold">

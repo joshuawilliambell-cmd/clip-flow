@@ -1311,6 +1311,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   );
 }
 
+/** Like useStudio, but returns null outside a StudioProvider. */
+export function useStudioOptional() {
+  return useContext(StudioContext) ?? null;
+}
+
 export function useStudio() {
   const ctx = useContext(StudioContext);
   if (!ctx) throw new Error("useStudio must be used within StudioProvider");
