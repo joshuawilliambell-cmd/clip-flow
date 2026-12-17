@@ -105,7 +105,7 @@ export function WhiteboardCovers() {
   const [namesText, setNamesText] = useState("Jim\nJohn\nBob");
   const [selected, setSelected] = useState(0);
   const [greeting, setGreeting] = useState("Merry Christmas");
-  const [color, setColor] = useState(INK_COLORS[0].value);
+  const [color, setColor] = useState(INK_COLORS.find((c) => c.label === "Green")!.value);
   const [sizeScale, setSizeScale] = useState(1);
   const [format, setFormat] = useState<"png" | "jpg">("png");
   const [showCorners, setShowCorners] = useState(true);
@@ -115,6 +115,9 @@ export function WhiteboardCovers() {
   const [video, setVideo] = useState<ThankYouVideo | null>(null);
   const [videoProgress, setVideoProgress] = useState<string | null>(null);
   const [videoPercent, setVideoPercent] = useState(0);
+  const [borderOn, setBorderOn] = useState(false);
+  const [borderScale, setBorderScale] = useState(0.7);
+  const [borderImg, setBorderImg] = useState<HTMLImageElement | null>(null);
   const [doodles, setDoodles] = useState<Doodle[]>([]);
   const [selectedDoodle, setSelectedDoodle] = useState<string | null>(null);
   const dragDoodle = useRef<string | null>(null);
@@ -139,6 +142,12 @@ export function WhiteboardCovers() {
   const activeName = names[Math.min(selected, Math.max(0, names.length - 1))] ?? "";
 
   useEffect(() => {
+    const img = new Image();
+    img.onload = () => setBorderImg(img);
+    img.src = "/borders/christmas-border.webp";
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     void document.fonts
       .load(`64px ${marker.style.fontFamily}`, "Merry Christmas")
@@ -161,8 +170,9 @@ export function WhiteboardCovers() {
       sizeScale,
       fontFamily: marker.style.fontFamily,
       doodles,
+      border: borderOn && borderImg ? { img: borderImg, scale: borderScale } : null,
     }),
-    [greeting, color, sizeScale, doodles],
+    [greeting, color, sizeScale, doodles, borderOn, borderImg, borderScale],
   );
 
   // Live preview.
@@ -459,7 +469,63 @@ export function WhiteboardCovers() {
   const polygon = quad.map((p) => `${p.x},${p.y}`).join(" ");
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+    <div className="space-y-6">
+      <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--panel-soft)] p-4">
+        <p className="font-display text-lg">Step 1: Your thank-you video</p>
+        <p className="text-sm text-[var(--muted)]">
+          Start here. Upload the video you&apos;ll reuse for every person. iPhone
+          videos are converted automatically in the background (this can take a
+          minute or two), so you can keep working on the photo below while it
+          runs. Keep this page open.
+        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => videoFileRef.current?.click()}
+            disabled={convertMessage !== null}
+            className="inline-flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--yellow)] px-3 py-2 text-sm font-semibold disabled:opacity-60"
+          >
+            <Clapperboard className="h-4 w-4" />
+            {video ? "Change video" : "Upload video"}
+          </button>
+          <input
+            ref={videoFileRef}
+            type="file"
+            accept="video/*"
+            className="hidden"
+            onChange={(e) => {
+              void onVideoFile(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
+          {video ? (
+            <p className="text-sm text-[var(--muted)]">
+              ✓ {video.fileName} · {Math.round(video.durationSeconds)}s ·{" "}
+              {video.width}×{video.height}
+            </p>
+          ) : null}
+        </div>
+        {convertMessage ? (
+          <div className="space-y-1">
+            <div className="h-2 w-full overflow-hidden rounded-full bg-white">
+              <div
+                className="h-full bg-[var(--yellow)] transition-all"
+                style={{ width: `${Math.round(convertPercent * 100)}%` }}
+              />
+            </div>
+            <p className="text-sm text-[var(--muted)]">{convertMessage}</p>
+          </div>
+        ) : null}
+        {error ? (
+          <p className="rounded-[var(--radius-sm)] bg-red-50 px-3 py-2 text-sm text-red-700">
+            {error}
+          </p>
+        ) : null}
+      </div>
+
+      <p className="font-display text-lg">Step 2: Your whiteboard photo</p>
+
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
       <div className="space-y-3">
         {image ? (
           <>
@@ -570,11 +636,6 @@ export function WhiteboardCovers() {
             e.target.value = "";
           }}
         />
-        {error ? (
-          <p className="rounded-[var(--radius-sm)] bg-red-50 px-3 py-2 text-sm text-red-700">
-            {error}
-          </p>
-        ) : null}
       </div>
 
       <div className="space-y-5">
@@ -636,6 +697,30 @@ export function WhiteboardCovers() {
         ) : null}
 
         <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--panel-soft)] p-3">
+          <div className="space-y-2 border-b border-[var(--border)] pb-3">
+            <label className="flex items-center gap-2 text-sm font-semibold">
+              <input
+                type="checkbox"
+                checked={borderOn}
+                onChange={(e) => setBorderOn(e.target.checked)}
+              />
+              Add a Christmas border to the photo
+            </label>
+            {borderOn ? (
+              <label className="block text-xs font-semibold">
+                Border size
+                <input
+                  type="range"
+                  min={0.4}
+                  max={1.2}
+                  step={0.05}
+                  value={borderScale}
+                  onChange={(e) => setBorderScale(Number(e.target.value))}
+                  className="mt-1 w-full"
+                />
+              </label>
+            ) : null}
+          </div>
           <p className="text-sm font-semibold">Add a drawing to the board</p>
           <div className="grid grid-cols-2 gap-2">
             {DOODLE_KINDS.map((kind) => (
@@ -759,48 +844,15 @@ export function WhiteboardCovers() {
         </div>
 
         <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--panel-soft)] p-3">
-          <p className="text-sm font-semibold">Your thank-you video (reused for every name)</p>
-          <button
-            type="button"
-            onClick={() => videoFileRef.current?.click()}
-            className="inline-flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--yellow)] px-3 py-2 text-sm font-semibold"
-          >
-            <Clapperboard className="h-4 w-4" />
-            {video ? "Change video" : "Upload video"}
-          </button>
-          <input
-            ref={videoFileRef}
-            type="file"
-            accept="video/*"
-            className="hidden"
-            onChange={(e) => {
-              onVideoFile(e.target.files?.[0]);
-              e.target.value = "";
-            }}
-          />
-          {video ? (
-            <p className="text-xs text-[var(--muted)]">
-              {video.fileName} · {Math.round(video.durationSeconds)}s ·{" "}
-              {video.width}×{video.height}
-            </p>
-          ) : (
-            <p className="text-xs text-[var(--muted)]">
-              MP4 or MOV from a folder on your computer, including iPhone
-              videos (those are converted automatically, which can take a
-              minute or two). Each person&apos;s video starts with their
-              whiteboard cover for 1 second, then plays this video.
-            </p>
-          )}
+          <p className="text-sm font-semibold">Step 3: Make the videos</p>
           {convertMessage ? (
-            <div className="space-y-1">
-              <div className="h-2 w-full overflow-hidden rounded-full bg-white">
-                <div
-                  className="h-full bg-[var(--yellow)] transition-all"
-                  style={{ width: `${Math.round(convertPercent * 100)}%` }}
-                />
-              </div>
-              <p className="text-sm text-[var(--muted)]">{convertMessage}</p>
-            </div>
+            <p className="text-xs text-[var(--muted)]">
+              Waiting for your video to finish converting (see Step 1).
+            </p>
+          ) : !video ? (
+            <p className="text-xs text-[var(--muted)]">
+              Upload your thank-you video in Step 1 to enable this.
+            </p>
           ) : null}
           <button
             type="button"
@@ -856,6 +908,7 @@ export function WhiteboardCovers() {
           </button>
           {busy ? <p className="text-sm text-[var(--muted)]">{busy}</p> : null}
         </div>
+      </div>
       </div>
     </div>
   );

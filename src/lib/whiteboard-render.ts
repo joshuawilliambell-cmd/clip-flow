@@ -20,6 +20,8 @@ export type WhiteboardOptions = {
   sizeScale: number;
   fontFamily: string;
   doodles: Doodle[];
+  /** Optional decorative frame drawn over the whole photo. */
+  border: { img: HTMLImageElement; scale: number } | null;
 };
 
 export const DEFAULT_QUAD: Quad = [
@@ -284,6 +286,61 @@ function warpInto(
   }
 }
 
+/**
+ * Draws a decorative frame (transparent middle) over the whole photo.
+ * The frame is turned to match portrait/landscape, then 9-sliced so the
+ * corner ornaments keep their proportions on any photo shape.
+ */
+function drawBorder(
+  ctx: CanvasRenderingContext2D,
+  border: { img: HTMLImageElement; scale: number },
+  W: number,
+  H: number,
+) {
+  const img = border.img;
+  let src: CanvasImageSource = img;
+  let sw = img.naturalWidth;
+  let sh = img.naturalHeight;
+  const photoPortrait = H > W;
+  const borderPortrait = sh > sw;
+  if (photoPortrait !== borderPortrait) {
+    const turned = document.createElement("canvas");
+    turned.width = sh;
+    turned.height = sw;
+    const tctx = turned.getContext("2d");
+    if (tctx) {
+      tctx.translate(sh, 0);
+      tctx.rotate(Math.PI / 2);
+      tctx.drawImage(img, 0, 0);
+      src = turned;
+      [sw, sh] = [sh, sw];
+    }
+  }
+
+  const cutX = sw * 0.2;
+  const cutY = sh * 0.2;
+  // Uniform scale so the frame fits the photo; slider makes it thicker/thinner.
+  let k = Math.min(W / sw, H / sh) * border.scale;
+  k = Math.min(k, W / (2 * cutX), H / (2 * cutY));
+  const dx = cutX * k;
+  const dy = cutY * k;
+
+  const sx = [0, cutX, sw - cutX, sw];
+  const sy = [0, cutY, sh - cutY, sh];
+  const tx = [0, dx, W - dx, W];
+  const ty = [0, dy, H - dy, H];
+  for (let j = 0; j < 3; j++) {
+    for (let i = 0; i < 3; i++) {
+      if (i === 1 && j === 1) continue; // transparent middle
+      ctx.drawImage(
+        src,
+        sx[i], sy[j], sx[i + 1] - sx[i], sy[j + 1] - sy[j],
+        tx[i], ty[j], tx[i + 1] - tx[i], ty[j + 1] - ty[j],
+      );
+    }
+  }
+}
+
 export function renderWhiteboardCover(
   img: HTMLImageElement,
   quad: Quad,
@@ -324,5 +381,7 @@ export function renderWhiteboardCover(
   ctx.globalAlpha = 0.95;
   ctx.drawImage(overlay, 0, 0);
   ctx.restore();
+
+  if (opts.border) drawBorder(ctx, opts.border, W, H);
   return out;
 }
