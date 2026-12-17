@@ -50,7 +50,13 @@ function StudioShell() {
             </div>
           </div>
 
-          <div className="flex shrink-0 items-start justify-end">
+          <div className="flex shrink-0 items-start justify-end gap-3">
+            <a
+              href="/whiteboard"
+              className="rounded-[var(--radius-md)] border border-[var(--ink)] bg-white px-3 py-2 text-sm font-semibold"
+            >
+              Whiteboard covers
+            </a>
             <HelpTip title="What is this tool?" size="lg">
               <p>
                 This tool helps Love&apos;s Enterprise Sales Team members make a

@@ -1,0 +1,789 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Permanent_Marker } from "next/font/google";
+import { Clapperboard, Download, ImagePlus } from "lucide-react";
+import { exportIntroductionVideo } from "@/lib/export-video";
+import { defaultCompositionProps } from "@/remotion/IntroductionVideo";
+import {
+  DOODLE_KINDS,
+  DOODLE_LABELS,
+  type Doodle,
+  type DoodleKind,
+} from "@/lib/whiteboard-doodles";
+import {
+  DEFAULT_QUAD,
+  boardAspect,
+  boardToPhoto,
+  photoToBoard,
+  renderWhiteboardCover,
+  type Quad,
+  type WhiteboardOptions,
+} from "@/lib/whiteboard-render";
+import { createZip } from "@/lib/zip";
+
+const marker = Permanent_Marker({ subsets: ["latin"], weight: "400" });
+
+const INK_COLORS = [
+  { label: "Blue", value: "#1d3fbf" },
+  { label: "Black", value: "#1a1a1a" },
+  { label: "Red", value: "#c4161c" },
+  { label: "Green", value: "#17803d" },
+];
+
+type ThankYouVideo = {
+  url: string;
+  fileName: string;
+  durationSeconds: number;
+  width: number;
+  height: number;
+};
+
+const PREVIEW_MAX = 1400;
+const EXPORT_MAX = 3000;
+
+function safeFileName(name: string) {
+  return name.replace(/[\\/:*?"<>|]+/g, "").trim() || "customer";
+}
+
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  type: string,
+  quality?: number,
+): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error("Could not create image."))),
+      type,
+      quality,
+    );
+  });
+}
+
+export function WhiteboardCovers() {
+  const [image, setImage] = useState<HTMLImageElement | null>(null);
+  const [quad, setQuad] = useState<Quad>(DEFAULT_QUAD);
+  const [namesText, setNamesText] = useState("Jim\nJohn\nBob");
+  const [selected, setSelected] = useState(0);
+  const [greeting, setGreeting] = useState("Merry Christmas");
+  const [color, setColor] = useState(INK_COLORS[0].value);
+  const [sizeScale, setSizeScale] = useState(1);
+  const [format, setFormat] = useState<"png" | "jpg">("png");
+  const [showCorners, setShowCorners] = useState(true);
+  const [fontReady, setFontReady] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [video, setVideo] = useState<ThankYouVideo | null>(null);
+  const [videoProgress, setVideoProgress] = useState<string | null>(null);
+  const [videoPercent, setVideoPercent] = useState(0);
+  const [doodles, setDoodles] = useState<Doodle[]>([]);
+  const [selectedDoodle, setSelectedDoodle] = useState<string | null>(null);
+  const dragDoodle = useRef<string | null>(null);
+  const cancelVideos = useRef(false);
+  const videoFileRef = useRef<HTMLInputElement>(null);
+
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const dragIndex = useRef<number | null>(null);
+
+  const names = useMemo(
+    () =>
+      namesText
+        .split(/[\r\n,]+/)
+        .map((n) => n.trim())
+        .filter(Boolean),
+    [namesText],
+  );
+  const activeName = names[Math.min(selected, Math.max(0, names.length - 1))] ?? "";
+
+  useEffect(() => {
+    let cancelled = false;
+    void document.fonts
+      .load(`64px ${marker.style.fontFamily}`, "Merry Christmas")
+      .then(() => {
+        if (!cancelled) setFontReady(true);
+      })
+      .catch(() => {
+        if (!cancelled) setFontReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const options = useCallback(
+    (name: string): WhiteboardOptions => ({
+      greeting,
+      name,
+      color,
+      sizeScale,
+      fontFamily: marker.style.fontFamily,
+      doodles,
+    }),
+    [greeting, color, sizeScale, doodles],
+  );
+
+  // Live preview.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !image || !fontReady) return;
+    const timer = window.setTimeout(() => {
+      try {
+        const out = renderWhiteboardCover(
+          image,
+          quad,
+          options(activeName),
+          PREVIEW_MAX,
+        );
+        canvas.width = out.width;
+        canvas.height = out.height;
+        canvas.getContext("2d")?.drawImage(out, 0, 0);
+        setError(null);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not draw preview.");
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [image, quad, activeName, options, fontReady]);
+
+  function onFile(file: File | undefined) {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setError("Please choose a photo (JPG or PNG).");
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      setImage(img);
+      setQuad(DEFAULT_QUAD);
+      setError(null);
+    };
+    img.onerror = () => setError("Could not open that photo.");
+    img.src = url;
+  }
+
+  function pointFromEvent(e: React.PointerEvent) {
+    const rect = stageRef.current?.getBoundingClientRect();
+    if (!rect) return null;
+    return {
+      x: Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)),
+      y: Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height)),
+    };
+  }
+
+  function onHandleMove(e: React.PointerEvent) {
+    const i = dragIndex.current;
+    if (i === null) return;
+    const p = pointFromEvent(e);
+    if (!p) return;
+    setQuad((q) => q.map((c, idx) => (idx === i ? p : c)) as Quad);
+  }
+
+  const mime = format === "png" ? "image/png" : "image/jpeg";
+
+  async function downloadOne() {
+    if (!image || !activeName) return;
+    setBusy("Preparing image…");
+    try {
+      const out = renderWhiteboardCover(image, quad, options(activeName), EXPORT_MAX);
+      const blob = await canvasToBlob(out, mime, 0.92);
+      downloadBlob(blob, `${safeFileName(activeName)}.${format}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Download failed.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function downloadAll() {
+    if (!image || names.length === 0) return;
+    try {
+      const entries = [];
+      const used = new Set<string>();
+      for (let i = 0; i < names.length; i++) {
+        setBusy(`Creating ${i + 1} of ${names.length}…`);
+        await new Promise((r) => window.setTimeout(r, 20));
+        const out = renderWhiteboardCover(image, quad, options(names[i]), EXPORT_MAX);
+        const blob = await canvasToBlob(out, mime, 0.92);
+        let base = safeFileName(names[i]);
+        while (used.has(base.toLowerCase())) base += "-2";
+        used.add(base.toLowerCase());
+        entries.push({
+          name: `${base}.${format}`,
+          data: new Uint8Array(await blob.arrayBuffer()),
+        });
+      }
+      downloadBlob(createZip(entries), "thank-you-covers.zip");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Download failed.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function onVideoFile(file: File | undefined) {
+    if (!file) return;
+    if (!file.type.startsWith("video/")) {
+      setError("Please choose a video file (MP4 or MOV).");
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const el = document.createElement("video");
+    el.preload = "metadata";
+    el.onloadedmetadata = () => {
+      setVideo((prev) => {
+        if (prev) URL.revokeObjectURL(prev.url);
+        return {
+          url,
+          fileName: file.name,
+          durationSeconds: el.duration,
+          width: el.videoWidth,
+          height: el.videoHeight,
+        };
+      });
+      setError(null);
+    };
+    el.onerror = () => setError("Could not open that video.");
+    el.src = url;
+  }
+
+  async function makeAllVideos() {
+    if (!image || !video || names.length === 0) return;
+    cancelVideos.current = false;
+    setError(null);
+    const entries: { name: string; data: Uint8Array }[] = [];
+    const used = new Set<string>();
+    try {
+      for (let i = 0; i < names.length; i++) {
+        if (cancelVideos.current) break;
+        const label = `Video ${i + 1} of ${names.length} (${names[i]})`;
+        setVideoProgress(label);
+        setVideoPercent(i / names.length);
+        const cover = renderWhiteboardCover(image, quad, options(names[i]), 1920);
+        const coverBlob = await canvasToBlob(cover, "image/jpeg", 0.92);
+        const coverUrl = URL.createObjectURL(coverBlob);
+        try {
+          const orientation = video.height > video.width ? "portrait" : "landscape";
+          const blob = await exportIntroductionVideo(
+            {
+              ...defaultCompositionProps,
+              videoSrc: video.url,
+              trimStartSeconds: 0,
+              durationInSeconds: video.durationSeconds,
+              photos: [],
+              orientation,
+              videoWidth: video.width,
+              videoHeight: video.height,
+              introThumbnailSrc: coverUrl,
+              introThumbnailEnabled: true,
+              musicEnabled: false,
+              musicSrc: null,
+            },
+            (p) => {
+              setVideoProgress(`${label} — ${Math.round(p.progress * 100)}%`);
+              setVideoPercent((i + p.progress) / names.length);
+            },
+          );
+          let base = safeFileName(names[i]);
+          while (used.has(base.toLowerCase())) base += "-2";
+          used.add(base.toLowerCase());
+          entries.push({
+            name: `${base}.mp4`,
+            data: new Uint8Array(await blob.arrayBuffer()),
+          });
+        } finally {
+          URL.revokeObjectURL(coverUrl);
+        }
+      }
+      if (entries.length > 0) {
+        setVideoProgress("Packaging ZIP…");
+        downloadBlob(createZip(entries), "thank-you-videos.zip");
+        setVideoProgress(
+          cancelVideos.current
+            ? `Stopped — downloaded ${entries.length} finished video(s).`
+            : `Done — ${entries.length} videos downloaded.`,
+        );
+        setVideoPercent(1);
+      } else {
+        setVideoProgress(null);
+      }
+    } catch (e) {
+      console.error(e);
+      setVideoProgress(null);
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Video export failed. Try Chrome or Edge, or a shorter video.",
+      );
+    }
+  }
+
+  const makingVideos = videoProgress !== null && videoPercent < 1;
+  function addDoodle(kind: DoodleKind) {
+    const id = `${kind}-${Date.now().toString(36)}`;
+    setDoodles((prev) => [
+      ...prev,
+      {
+        id,
+        kind,
+        u: [0.12, 0.88, 0.12, 0.88][prev.length % 4],
+        v: [0.8, 0.8, 0.2, 0.2][prev.length % 4],
+        size: 0.3,
+        rotation: 0,
+      },
+    ]);
+    setSelectedDoodle(id);
+  }
+
+  function updateDoodle(id: string, patch: Partial<Doodle>) {
+    setDoodles((prev) => prev.map((d) => (d.id === id ? { ...d, ...patch } : d)));
+  }
+
+  function removeDoodle(id: string) {
+    setDoodles((prev) => prev.filter((d) => d.id !== id));
+    setSelectedDoodle((cur) => (cur === id ? null : cur));
+  }
+
+  function onDoodleMove(e: React.PointerEvent) {
+    const id = dragDoodle.current;
+    if (!id) return;
+    const p = pointFromEvent(e);
+    if (!p) return;
+    const b = photoToBoard(quad, p.x, p.y);
+    if (!Number.isFinite(b.x) || !Number.isFinite(b.y)) return;
+    updateDoodle(id, {
+      u: Math.min(1, Math.max(0, b.x)),
+      v: Math.min(1, Math.max(0, b.y)),
+    });
+  }
+
+  const aspect = image
+    ? boardAspect(quad, image.naturalWidth, image.naturalHeight)
+    : 1;
+  const activeDoodle = doodles.find((d) => d.id === selectedDoodle) ?? null;
+
+  function doodleOutline(d: Doodle): string {
+    const rad = (d.rotation * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const half = d.size / 2;
+    return [
+      [-half, -half],
+      [half, -half],
+      [half, half],
+      [-half, half],
+    ]
+      .map(([dx, dy]) => {
+        const rx = dx * cos - dy * sin;
+        const ry = dx * sin + dy * cos;
+        const pt = boardToPhoto(quad, d.u + rx / aspect, d.v + ry);
+        return `${pt.x},${pt.y}`;
+      })
+      .join(" ");
+  }
+
+  const polygon = quad.map((p) => `${p.x},${p.y}`).join(" ");
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="space-y-3">
+        {image ? (
+          <>
+            <div
+              ref={stageRef}
+              className="relative w-full select-none overflow-hidden rounded-[var(--radius-md)] border border-[var(--ink)] bg-black"
+              style={{ aspectRatio: `${image.naturalWidth} / ${image.naturalHeight}` }}
+            >
+              <canvas ref={canvasRef} className="block h-full w-full" />
+              {showCorners ? (
+                <>
+                  <svg
+                    className="pointer-events-none absolute inset-0 h-full w-full"
+                    viewBox="0 0 1 1"
+                    preserveAspectRatio="none"
+                  >
+                    {activeDoodle ? (
+                      <polygon
+                        points={doodleOutline(activeDoodle)}
+                        fill="none"
+                        stroke="#ffffff"
+                        strokeWidth={2}
+                        strokeDasharray="4 3"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    ) : null}
+                    <polygon
+                      points={polygon}
+                      fill="none"
+                      stroke="#ffd100"
+                      strokeWidth={2}
+                      strokeDasharray="6 4"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  </svg>
+                  {doodles.map((d) => {
+                    const c = boardToPhoto(quad, d.u, d.v);
+                    return (
+                      <button
+                        key={d.id}
+                        type="button"
+                        aria-label={`Move ${DOODLE_LABELS[d.kind]}`}
+                        className={`absolute flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 cursor-move touch-none items-center justify-center rounded-full border-2 text-xs font-bold text-white shadow ${
+                          d.id === selectedDoodle
+                            ? "border-white bg-[var(--primary)]"
+                            : "border-white bg-black/60"
+                        }`}
+                        style={{ left: `${c.x * 100}%`, top: `${c.y * 100}%` }}
+                        onPointerDown={(e) => {
+                          dragDoodle.current = d.id;
+                          setSelectedDoodle(d.id);
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                        }}
+                        onPointerMove={onDoodleMove}
+                        onPointerUp={() => {
+                          dragDoodle.current = null;
+                        }}
+                      >
+                        ✥
+                      </button>
+                    );
+                  })}
+                  {quad.map((p, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      aria-label={`Board corner ${i + 1}`}
+                      className="absolute h-6 w-6 -translate-x-1/2 -translate-y-1/2 cursor-grab touch-none rounded-full border-2 border-[var(--ink)] bg-[var(--yellow)] shadow active:cursor-grabbing"
+                      style={{ left: `${p.x * 100}%`, top: `${p.y * 100}%` }}
+                      onPointerDown={(e) => {
+                        dragIndex.current = i;
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                      }}
+                      onPointerMove={onHandleMove}
+                      onPointerUp={() => {
+                        dragIndex.current = null;
+                      }}
+                    />
+                  ))}
+                </>
+              ) : null}
+            </div>
+            <p className="text-sm text-[var(--muted)]">
+              Drag the four yellow dots onto the corners of the white writing
+              area. Keep them inside the frame and away from your fingers.
+            </p>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            className="flex h-80 w-full flex-col items-center justify-center gap-3 rounded-[var(--radius-md)] border-2 border-dashed border-[var(--ink)] bg-[var(--panel-soft)] text-center"
+          >
+            <ImagePlus className="h-10 w-10" />
+            <span className="font-display text-xl">
+              Upload a photo of you holding a blank whiteboard or paper
+            </span>
+            <span className="text-sm text-[var(--muted)]">JPG or PNG</span>
+          </button>
+        )}
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            onFile(e.target.files?.[0]);
+            e.target.value = "";
+          }}
+        />
+        {error ? (
+          <p className="rounded-[var(--radius-sm)] bg-red-50 px-3 py-2 text-sm text-red-700">
+            {error}
+          </p>
+        ) : null}
+      </div>
+
+      <div className="space-y-5">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            className="inline-flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--yellow)] px-3 py-2 text-sm font-semibold"
+          >
+            <ImagePlus className="h-4 w-4" />
+            {image ? "Change photo" : "Upload photo"}
+          </button>
+          <label className="inline-flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={showCorners}
+              onChange={(e) => setShowCorners(e.target.checked)}
+            />
+            Show corner dots and drawing handles
+          </label>
+        </div>
+
+        <label className="block text-sm font-semibold">
+          Greeting
+          <input
+            value={greeting}
+            onChange={(e) => setGreeting(e.target.value)}
+            className="mt-1 w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] px-3 py-2 font-normal"
+          />
+        </label>
+
+        <label className="block text-sm font-semibold">
+          First names (one per line or separated by commas)
+          <textarea
+            value={namesText}
+            onChange={(e) => setNamesText(e.target.value)}
+            rows={6}
+            className="mt-1 w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] px-3 py-2 font-normal"
+          />
+        </label>
+
+        {names.length > 1 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {names.map((n, i) => (
+              <button
+                key={`${n}-${i}`}
+                type="button"
+                onClick={() => setSelected(i)}
+                className={`rounded-full border px-3 py-1 text-sm ${
+                  i === selected
+                    ? "border-[var(--ink)] bg-[var(--ink)] text-white"
+                    : "border-[var(--border)] bg-white"
+                }`}
+              >
+                {n}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--panel-soft)] p-3">
+          <p className="text-sm font-semibold">Add a drawing to the board</p>
+          <div className="grid grid-cols-2 gap-2">
+            {DOODLE_KINDS.map((kind) => (
+              <button
+                key={kind}
+                type="button"
+                disabled={!image}
+                onClick={() => addDoodle(kind)}
+                className="rounded-[var(--radius-md)] border border-[var(--ink)] bg-white px-2 py-2 text-sm font-semibold disabled:opacity-50"
+              >
+                + {DOODLE_LABELS[kind]}
+              </button>
+            ))}
+          </div>
+          {doodles.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {doodles.map((d) => (
+                <button
+                  key={d.id}
+                  type="button"
+                  onClick={() => setSelectedDoodle(d.id)}
+                  className={`rounded-full border px-2.5 py-0.5 text-xs ${
+                    d.id === selectedDoodle
+                      ? "border-[var(--ink)] bg-[var(--ink)] text-white"
+                      : "border-[var(--border)] bg-white"
+                  }`}
+                >
+                  {DOODLE_LABELS[d.kind]}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-[var(--muted)]">
+              Drawings show on every name&apos;s cover. Drag the round handle
+              on the photo to move one.
+            </p>
+          )}
+          {activeDoodle ? (
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold">
+                Size
+                <input
+                  type="range"
+                  min={0.12}
+                  max={0.9}
+                  step={0.02}
+                  value={activeDoodle.size}
+                  onChange={(e) =>
+                    updateDoodle(activeDoodle.id, { size: Number(e.target.value) })
+                  }
+                  className="mt-1 w-full"
+                />
+              </label>
+              <label className="block text-xs font-semibold">
+                Tilt
+                <input
+                  type="range"
+                  min={-45}
+                  max={45}
+                  step={1}
+                  value={activeDoodle.rotation}
+                  onChange={(e) =>
+                    updateDoodle(activeDoodle.id, { rotation: Number(e.target.value) })
+                  }
+                  className="mt-1 w-full"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => removeDoodle(activeDoodle.id)}
+                className="w-full rounded-[var(--radius-md)] border border-[var(--ink)] bg-white px-3 py-1.5 text-sm font-semibold"
+              >
+                Remove this drawing
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        <div>
+          <p className="text-sm font-semibold">Marker color</p>
+          <div className="mt-1 flex gap-2">
+            {INK_COLORS.map((c) => (
+              <button
+                key={c.value}
+                type="button"
+                aria-label={c.label}
+                title={c.label}
+                onClick={() => setColor(c.value)}
+                className={`h-8 w-8 rounded-full border-2 ${
+                  color === c.value ? "border-[var(--ink)] ring-2 ring-[var(--yellow)]" : "border-white"
+                }`}
+                style={{ background: c.value }}
+              />
+            ))}
+          </div>
+        </div>
+
+        <label className="block text-sm font-semibold">
+          Writing size
+          <input
+            type="range"
+            min={0.6}
+            max={1.3}
+            step={0.05}
+            value={sizeScale}
+            onChange={(e) => setSizeScale(Number(e.target.value))}
+            className="mt-1 w-full"
+          />
+        </label>
+
+        <div className="flex items-center gap-3 text-sm font-semibold">
+          File type
+          <select
+            value={format}
+            onChange={(e) => setFormat(e.target.value as "png" | "jpg")}
+            className="rounded-[var(--radius-sm)] border border-[var(--border-strong)] px-2 py-1 font-normal"
+          >
+            <option value="png">PNG</option>
+            <option value="jpg">JPG (smaller)</option>
+          </select>
+        </div>
+
+        <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--panel-soft)] p-3">
+          <p className="text-sm font-semibold">Your thank-you video (reused for every name)</p>
+          <button
+            type="button"
+            onClick={() => videoFileRef.current?.click()}
+            className="inline-flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--yellow)] px-3 py-2 text-sm font-semibold"
+          >
+            <Clapperboard className="h-4 w-4" />
+            {video ? "Change video" : "Upload video"}
+          </button>
+          <input
+            ref={videoFileRef}
+            type="file"
+            accept="video/*"
+            className="hidden"
+            onChange={(e) => {
+              onVideoFile(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
+          {video ? (
+            <p className="text-xs text-[var(--muted)]">
+              {video.fileName} · {Math.round(video.durationSeconds)}s ·{" "}
+              {video.width}×{video.height}
+            </p>
+          ) : (
+            <p className="text-xs text-[var(--muted)]">
+              MP4 or MOV from a folder on your computer. Each person&apos;s
+              video starts with their whiteboard cover for 1 second, then plays
+              this video.
+            </p>
+          )}
+          <button
+            type="button"
+            disabled={!image || !video || names.length === 0 || makingVideos || busy !== null}
+            onClick={() => void makeAllVideos()}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--primary)] px-3 py-2.5 font-semibold text-white disabled:opacity-50"
+          >
+            <Clapperboard className="h-4 w-4" />
+            Make {names.length || ""} videos (ZIP)
+          </button>
+          {makingVideos ? (
+            <button
+              type="button"
+              onClick={() => {
+                cancelVideos.current = true;
+              }}
+              className="w-full rounded-[var(--radius-md)] border border-[var(--ink)] bg-white px-3 py-2 text-sm font-semibold"
+            >
+              Stop after this video
+            </button>
+          ) : null}
+          {videoProgress ? (
+            <div className="space-y-1">
+              <div className="h-2 w-full overflow-hidden rounded-full bg-white">
+                <div
+                  className="h-full bg-[var(--primary)] transition-all"
+                  style={{ width: `${Math.round(videoPercent * 100)}%` }}
+                />
+              </div>
+              <p className="text-sm text-[var(--muted)]">{videoProgress}</p>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="space-y-2">
+          <button
+            type="button"
+            disabled={!image || !activeName || busy !== null}
+            onClick={() => void downloadOne()}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--primary)] px-3 py-2.5 font-semibold text-white disabled:opacity-50"
+          >
+            <Download className="h-4 w-4" />
+            Cover image only: {activeName ? `“${activeName}”` : "download"}
+          </button>
+          <button
+            type="button"
+            disabled={!image || names.length === 0 || busy !== null}
+            onClick={() => void downloadAll()}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-white px-3 py-2.5 font-semibold disabled:opacity-50"
+          >
+            <Download className="h-4 w-4" />
+            All {names.length || ""} cover images (ZIP)
+          </button>
+          {busy ? <p className="text-sm text-[var(--muted)]">{busy}</p> : null}
+        </div>
+      </div>
+    </div>
+  );
+}
