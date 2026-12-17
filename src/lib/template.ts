@@ -254,10 +254,4 @@ export const MUSIC_TRACKS = [
     description: "Gentle guitar alternative for customer videos",
     src: "/music/corporate-chill-guitar-2.mp3",
   },
-  {
-    id: "christmas-chill",
-    label: "Christmas Chill",
-    description: "Warm holiday bed for thank-you videos",
-    src: "/music/christmas-chill.mp3",
-  },
 ] as const;

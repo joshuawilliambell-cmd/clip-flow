@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Permanent_Marker } from "next/font/google";
-import { Clapperboard, Download, ImagePlus } from "lucide-react";
+import { Clapperboard, Download, ImagePlus, Music2, Pause, Play } from "lucide-react";
+import { createQuietAudio, type QuietAudio } from "@/lib/quiet-audio";
+import { VIDEO_TEMPLATE } from "@/lib/template";
 import { convertToH264Mp4 } from "@/lib/convert-video";
 import { exportIntroductionVideo } from "@/lib/export-video";
 import { defaultCompositionProps } from "@/remotion/IntroductionVideo";
@@ -67,6 +69,14 @@ function probeVideo(
   });
 }
 
+/** Background song for this page only (not offered on the studio's Step 2). */
+const CHRISTMAS_SONG = {
+  label: "Christmas Chill",
+  description: "Warm holiday bed for thank-you videos",
+  src: "/music/christmas-chill.mp3",
+};
+const MUSIC_SAMPLE_SECONDS = 30;
+
 const PREVIEW_MAX = 1400;
 const EXPORT_MAX = 3000;
 
@@ -123,6 +133,16 @@ export function WhiteboardCovers() {
   const dragDoodle = useRef<string | null>(null);
   const [convertMessage, setConvertMessage] = useState<string | null>(null);
   const [convertPercent, setConvertPercent] = useState(0);
+  const [musicOn, setMusicOn] = useState(false);
+  const [musicVolume, setMusicVolume] = useState<number>(
+    VIDEO_TEMPLATE.defaultMusicVolume,
+  );
+  const [sampling, setSampling] = useState(false);
+  const [voiceVolume, setVoiceVolume] = useState(1);
+  const playerRef = useRef<HTMLVideoElement>(null);
+  const mixRef = useRef<QuietAudio | null>(null);
+  const sampleRef = useRef<QuietAudio | null>(null);
+  const sampleTimer = useRef<number | null>(null);
   const cancelVideos = useRef(false);
   const videoFileRef = useRef<HTMLInputElement>(null);
 
@@ -331,6 +351,82 @@ export function WhiteboardCovers() {
     });
   }
 
+  function stopSample() {
+    if (sampleTimer.current !== null) {
+      window.clearTimeout(sampleTimer.current);
+      sampleTimer.current = null;
+    }
+    sampleRef.current?.dispose();
+    sampleRef.current = null;
+    setSampling(false);
+  }
+
+  /** Background music that follows the preview player's play/pause. */
+  function startMix() {
+    if (!musicOn) return;
+    stopSample();
+    if (!mixRef.current) {
+      mixRef.current = createQuietAudio(CHRISTMAS_SONG.src, musicVolume, {
+        loop: true,
+      });
+    }
+    void mixRef.current.play().catch(() => undefined);
+  }
+
+  function pauseMix() {
+    mixRef.current?.pause();
+  }
+
+  function stopMix() {
+    mixRef.current?.dispose();
+    mixRef.current = null;
+  }
+
+  function toggleSample() {
+    if (sampling) {
+      stopSample();
+      return;
+    }
+    stopMix();
+    playerRef.current?.pause();
+    // Web Audio gain (HTMLAudio volume is ignored on iPhone), as on Step 2.
+    const audio = createQuietAudio(CHRISTMAS_SONG.src, musicVolume, {
+      loop: false,
+      onEnded: stopSample,
+    });
+    sampleRef.current = audio;
+    setSampling(true);
+    void audio.play().catch(stopSample);
+    sampleTimer.current = window.setTimeout(stopSample, MUSIC_SAMPLE_SECONDS * 1000);
+  }
+
+  useEffect(() => {
+    sampleRef.current?.setVolume(musicVolume);
+    mixRef.current?.setVolume(musicVolume);
+  }, [musicVolume]);
+
+  useEffect(() => {
+    if (playerRef.current) playerRef.current.volume = voiceVolume;
+  }, [voiceVolume, video]);
+
+  // Music turned on/off while the preview is playing.
+  useEffect(() => {
+    const player = playerRef.current;
+    if (!musicOn) {
+      mixRef.current?.dispose();
+      mixRef.current = null;
+    } else if (player && !player.paused && !player.ended) {
+      startMix();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- react to the toggle only
+  }, [musicOn]);
+
+  useEffect(() => () => {
+    if (sampleTimer.current !== null) window.clearTimeout(sampleTimer.current);
+    sampleRef.current?.dispose();
+    mixRef.current?.dispose();
+  }, []);
+
   async function makeAllVideos() {
     if (!image || !video || names.length === 0) return;
     cancelVideos.current = false;
@@ -360,8 +456,10 @@ export function WhiteboardCovers() {
               videoHeight: video.height,
               introThumbnailSrc: coverUrl,
               introThumbnailEnabled: true,
-              musicEnabled: false,
-              musicSrc: null,
+              videoVolume: voiceVolume,
+              musicEnabled: musicOn,
+              musicSrc: musicOn ? CHRISTMAS_SONG.src : null,
+              musicVolume,
             },
             (p) => {
               setVideoProgress(`${label} — ${Math.round(p.progress * 100)}%`);
@@ -478,6 +576,11 @@ export function WhiteboardCovers() {
           minute or two), so you can keep working on the photo below while it
           runs. Keep this page open.
         </p>
+        <p className="text-sm text-[var(--muted)]">
+          Tip: to skip conversion entirely, set your iPhone to Settings → Camera
+          → Formats → <strong>Most Compatible</strong> before recording.
+          Shorter and 1080p clips also convert faster than 4K.
+        </p>
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
@@ -523,7 +626,7 @@ export function WhiteboardCovers() {
         ) : null}
       </div>
 
-      <p className="font-display text-lg">Step 2: Your whiteboard photo</p>
+      <p className="font-display text-lg">Step 2: Your whiteboard photo and names</p>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
       <div className="space-y-3">
@@ -843,17 +946,163 @@ export function WhiteboardCovers() {
           </select>
         </div>
 
-        <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--panel-soft)] p-3">
-          <p className="text-sm font-semibold">Step 3: Make the videos</p>
-          {convertMessage ? (
-            <p className="text-xs text-[var(--muted)]">
-              Waiting for your video to finish converting (see Step 1).
-            </p>
-          ) : !video ? (
-            <p className="text-xs text-[var(--muted)]">
-              Upload your thank-you video in Step 1 to enable this.
-            </p>
-          ) : null}
+        <div className="space-y-2">
+          <button
+            type="button"
+            disabled={!image || !activeName || busy !== null}
+            onClick={() => void downloadOne()}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--primary)] px-3 py-2.5 font-semibold text-white disabled:opacity-50"
+          >
+            <Download className="h-4 w-4" />
+            Cover image only: {activeName ? `“${activeName}”` : "download"}
+          </button>
+          <button
+            type="button"
+            disabled={!image || names.length === 0 || busy !== null}
+            onClick={() => void downloadAll()}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-white px-3 py-2.5 font-semibold disabled:opacity-50"
+          >
+            <Download className="h-4 w-4" />
+            All {names.length || ""} cover images (ZIP)
+          </button>
+          {busy ? <p className="text-sm text-[var(--muted)]">{busy}</p> : null}
+        </div>
+      </div>
+      </div>
+
+      <section className="space-y-3 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--panel-soft)] p-4">
+        <p className="font-display text-lg">
+          Step 3: Play your video and set the sound mix
+        </p>
+        <p className="text-sm text-[var(--muted)]">
+          Press play and listen while you speak. Adjust the music until it stays
+          softly behind your voice. What you hear here is what goes into every
+          video.
+        </p>
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
+          <div>
+            {video ? (
+              <video
+                ref={playerRef}
+                src={video.url}
+                controls
+                playsInline
+                className="w-full rounded-[var(--radius-md)] bg-black"
+                style={{
+                  aspectRatio: `${video.width} / ${video.height}`,
+                  maxHeight: "28rem",
+                }}
+                onPlay={(e) => {
+                  e.currentTarget.volume = voiceVolume;
+                  if (e.currentTarget.currentTime < 0.5) stopMix();
+                  startMix();
+                }}
+                onPause={pauseMix}
+                onEnded={stopMix}
+              />
+            ) : (
+              <div className="flex h-48 items-center justify-center rounded-[var(--radius-md)] border-2 border-dashed border-[var(--border-strong)] bg-white px-4 text-center text-sm text-[var(--muted)]">
+                {convertMessage
+                  ? "Your video is still converting (see Step 1). Playback appears here when it finishes."
+                  : "Upload your video in Step 1 and it will play here."}
+              </div>
+            )}
+          </div>
+          <div className="space-y-3">
+            <label className="block text-sm font-semibold">
+              Your Voice Volume: {Math.round(voiceVolume * 100)}%
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                value={voiceVolume}
+                onChange={(e) => setVoiceVolume(Number(e.target.value))}
+                className="mt-1 w-full"
+                aria-label="Your voice volume"
+              />
+            </label>
+          <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-white p-2.5">
+            <label className="flex items-center gap-2 text-sm font-semibold">
+              <input
+                type="checkbox"
+                checked={musicOn}
+                onChange={(e) => {
+                  setMusicOn(e.target.checked);
+                  if (!e.target.checked) stopSample();
+                }}
+              />
+              <Music2 className="h-4 w-4 text-[var(--primary)]" />
+              Add background music
+            </label>
+            {musicOn ? (
+              <>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold">{CHRISTMAS_SONG.label} ✓</p>
+                    <p className="text-xs text-[var(--muted)]">
+                      {CHRISTMAS_SONG.description}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={toggleSample}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border-2 border-[var(--ink)] bg-white px-2.5 py-1.5 text-xs font-bold hover:bg-[var(--panel-soft)]"
+                    aria-label={sampling ? "Stop sample" : "Play 30 second sample"}
+                  >
+                    {sampling ? (
+                      <Pause className="h-3.5 w-3.5" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                    )}
+                    {sampling ? "Stop" : "Click Here · 30s"}
+                  </button>
+                </div>
+                <label className="block text-xs font-semibold">
+                  Music Volume: {Math.round(musicVolume * 100)}%
+                  <input
+                    type="range"
+                    min={0}
+                    max={VIDEO_TEMPLATE.maxMusicVolume}
+                    step={0.01}
+                    value={Math.min(musicVolume, VIDEO_TEMPLATE.maxMusicVolume)}
+                    onChange={(e) =>
+                      setMusicVolume(
+                        Math.min(VIDEO_TEMPLATE.maxMusicVolume, Number(e.target.value)),
+                      )
+                    }
+                    className="mt-1 w-full"
+                    aria-label="Music volume"
+                  />
+                </label>
+                <p className="text-xs text-[var(--muted)]">
+                  Starts at {Math.round(VIDEO_TEMPLATE.defaultMusicVolume * 100)}%
+                  and tops out at {Math.round(VIDEO_TEMPLATE.maxMusicVolume * 100)}%
+                  so your voice stays louder. It fades in and out and repeats
+                  if your video is longer than the song.
+                </p>
+              </>
+            ) : null}
+          </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="space-y-3 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--panel-soft)] p-4">
+        <p className="font-display text-lg">Step 4: Make the videos</p>
+        {convertMessage ? (
+          <p className="text-sm text-[var(--muted)]">
+            Waiting for your video to finish converting (see Step 1).
+          </p>
+        ) : !video ? (
+          <p className="text-sm text-[var(--muted)]">
+            Upload your thank-you video in Step 1 to enable this.
+          </p>
+        ) : !image ? (
+          <p className="text-sm text-[var(--muted)]">
+            Upload your whiteboard photo in Step 2 to enable this.
+          </p>
+        ) : null}
           <button
             type="button"
             disabled={!image || !video || names.length === 0 || makingVideos || busy !== null || convertMessage !== null}
@@ -885,31 +1134,7 @@ export function WhiteboardCovers() {
               <p className="text-sm text-[var(--muted)]">{videoProgress}</p>
             </div>
           ) : null}
-        </div>
-
-        <div className="space-y-2">
-          <button
-            type="button"
-            disabled={!image || !activeName || busy !== null}
-            onClick={() => void downloadOne()}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--primary)] px-3 py-2.5 font-semibold text-white disabled:opacity-50"
-          >
-            <Download className="h-4 w-4" />
-            Cover image only: {activeName ? `“${activeName}”` : "download"}
-          </button>
-          <button
-            type="button"
-            disabled={!image || names.length === 0 || busy !== null}
-            onClick={() => void downloadAll()}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-white px-3 py-2.5 font-semibold disabled:opacity-50"
-          >
-            <Download className="h-4 w-4" />
-            All {names.length || ""} cover images (ZIP)
-          </button>
-          {busy ? <p className="text-sm text-[var(--muted)]">{busy}</p> : null}
-        </div>
-      </div>
-      </div>
+      </section>
     </div>
   );
 }

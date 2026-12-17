@@ -16,6 +16,28 @@ const nextConfig: NextConfig = {
     "*.cursor.sh",
     "*.cursorapi.com",
   ],
+  // The whiteboard page converts videos with multi-threaded ffmpeg.wasm, which
+  // needs cross-origin isolation (SharedArrayBuffer).
+  async headers() {
+    return [
+      {
+        source: "/whiteboard",
+        headers: [
+          { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+          { key: "Cross-Origin-Embedder-Policy", value: "credentialless" },
+        ],
+      },
+      {
+        source: "/ffmpeg/:path*",
+        headers: [
+          { key: "Cross-Origin-Resource-Policy", value: "same-origin" },
+          // Worker scripts must carry the same embedder policy as the page.
+          { key: "Cross-Origin-Embedder-Policy", value: "credentialless" },
+          { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+        ],
+      },
+    ];
+  },
   // Prototype keeps media in the browser; increase body size for future upload APIs.
   experimental: {
     serverActions: {

@@ -13,6 +13,7 @@ const jobs = [
   [join(nm, "ffmpeg", "dist", "esm"), join(out, "ffmpeg")],
   [join(nm, "util", "dist", "esm"), join(out, "util")],
   [join(nm, "core", "dist", "esm"), join(out, "core")],
+  [join(nm, "core-mt", "dist", "esm"), join(out, "core-mt")],
 ];
 
 for (const [from, to] of jobs) {

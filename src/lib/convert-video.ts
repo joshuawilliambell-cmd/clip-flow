@@ -5,6 +5,7 @@ type FFmpeg = {
     classWorkerURL: string;
     coreURL: string;
     wasmURL: string;
+    workerURL?: string;
   }): Promise<boolean>;
   on(event: "progress", cb: (e: { progress: number; time: number }) => void): void;
   off(event: "progress", cb: (e: { progress: number; time: number }) => void): void;
@@ -21,6 +22,12 @@ type FFmpeg = {
  */
 
 let ffmpegPromise: Promise<FFmpeg> | null = null;
+let usedMultiThread = false;
+
+/** True if the last conversion used the faster multi-threaded converter. */
+export function lastConversionWasMultiThreaded() {
+  return usedMultiThread;
+}
 
 async function getFFmpeg(): Promise<FFmpeg> {
   if (!ffmpegPromise) {
@@ -31,11 +38,27 @@ async function getFFmpeg(): Promise<FFmpeg> {
       )) as { FFmpeg: new () => FFmpeg };
       const ffmpeg = new mod.FFmpeg();
       const origin = window.location.origin;
-      await ffmpeg.load({
-        classWorkerURL: `${origin}/ffmpeg/ffmpeg/worker.js`,
-        coreURL: `${origin}/ffmpeg/core/ffmpeg-core.js`,
-        wasmURL: `${origin}/ffmpeg/core/ffmpeg-core.wasm`,
-      });
+      // Multi-threaded core is several times faster but needs cross-origin
+      // isolation (set by next.config.ts on /whiteboard). Fall back if absent.
+      const multi =
+        window.crossOriginIsolated &&
+        typeof SharedArrayBuffer !== "undefined" &&
+        !new URLSearchParams(window.location.search).has("singlethread");
+      usedMultiThread = multi;
+      await ffmpeg.load(
+        multi
+          ? {
+              classWorkerURL: `${origin}/ffmpeg/ffmpeg/worker.js`,
+              coreURL: `${origin}/ffmpeg/core-mt/ffmpeg-core.js`,
+              wasmURL: `${origin}/ffmpeg/core-mt/ffmpeg-core.wasm`,
+              workerURL: `${origin}/ffmpeg/core-mt/ffmpeg-core.worker.js`,
+            }
+          : {
+              classWorkerURL: `${origin}/ffmpeg/ffmpeg/worker.js`,
+              coreURL: `${origin}/ffmpeg/core/ffmpeg-core.js`,
+              wasmURL: `${origin}/ffmpeg/core/ffmpeg-core.wasm`,
+            },
+      );
       return ffmpeg;
     })().catch((e) => {
       ffmpegPromise = null;
@@ -54,11 +77,21 @@ export async function convertToH264Mp4(
   onProgress({ fraction: 0, message: "Loading the video converter…" });
   const ffmpeg = await getFFmpeg();
 
+  const startedAt = Date.now();
   const handler = ({ progress }: { progress: number }) => {
     const f = Math.min(0.99, Math.max(0, progress));
+    const elapsed = (Date.now() - startedAt) / 1000;
+    let eta = "";
+    if (f > 0.05 && elapsed > 5) {
+      const left = Math.max(1, Math.round((elapsed / f) * (1 - f)));
+      eta =
+        left >= 90
+          ? ` · about ${Math.round(left / 60)} min left`
+          : ` · about ${left} sec left`;
+    }
     onProgress({
       fraction: f,
-      message: `Converting your video… ${Math.round(f * 100)}%`,
+      message: `Converting your video… ${Math.round(f * 100)}%${eta}`,
     });
   };
   ffmpeg.on("progress", handler);
@@ -69,6 +102,10 @@ export async function convertToH264Mp4(
     onProgress({ fraction: 0, message: "Converting your video… 0%" });
     await ffmpeg.writeFile(inName, new Uint8Array(await file.arrayBuffer()));
     const code = await ffmpeg.exec([
+      // Skipping the in-loop filter on non-reference frames speeds up decoding
+      // of big HEVC clips with no visible difference.
+      "-skip_loop_filter",
+      "noref",
       "-i",
       inName,
       "-vf",
