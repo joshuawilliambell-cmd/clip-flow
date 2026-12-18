@@ -263,10 +263,9 @@ export function WhiteboardCovers() {
   const playerRef = useRef<HTMLVideoElement>(null);
   /** Seconds cut from the start / end of the video (simple trim). */
   const [saveDir, setSaveDir] = useState<DirHandle | null>(null);
-  const [madeVideos, setMadeVideos] = useState<MadeFile[]>([]);
-  const [madeThumbs, setMadeThumbs] = useState<MadeFile[]>([]);
-  const [thumbBusy, setThumbBusy] = useState(false);
-  const [thumbStatus, setThumbStatus] = useState<string | null>(null);
+  const [madeFiles, setMadeFiles] = useState<MadeFile[]>([]);
+  const [wantVideos, setWantVideos] = useState(true);
+  const [wantThumbs, setWantThumbs] = useState(true);
   const [previewCover, setPreviewCover] = useState<string | null>(null);
   /** Player is paused at the (trimmed) start: show the cover like the real video does. */
   const [atStart, setAtStart] = useState(true);
@@ -529,45 +528,6 @@ export function WhiteboardCovers() {
     }
   }
 
-  async function downloadThumbnails(only: "current" | "all") {
-    if (!image) return;
-    const list = only === "current" ? [activeName] : names;
-    if (list.length === 0 || list.some((n) => !n)) return;
-    setThumbBusy(true);
-    setThumbStatus(null);
-    try {
-      await document.fonts.ready;
-      const made: MadeFile[] = [];
-      const used = new Set<string>();
-      setMadeThumbs([]);
-      for (let i = 0; i < list.length; i++) {
-        setThumbStatus(`Creating ${i + 1} of ${list.length}…`);
-        await new Promise((r) => window.setTimeout(r, 20));
-        const out = renderWhiteboardCover(image, quad, options(list[i]), THUMB_MAX);
-        const blob = await canvasToBlob(out, "image/jpeg", 0.92);
-        let base = safeFileName(list[i]);
-        while (used.has(base.toLowerCase())) base += "-2";
-        used.add(base.toLowerCase());
-        made.push({ name: `${base}.jpg`, blob });
-        if (saveDir) await writeToFolder(saveDir, `${base}.jpg`, blob);
-      }
-      if (saveDir) {
-        setThumbStatus(`Done. ${made.length} JPEG(s) saved into “${saveDir.name}”.`);
-      } else if (made.length === 1) {
-        downloadBlob(made[0].blob, made[0].name);
-        setThumbStatus("Done. Your JPEG was downloaded.");
-      } else {
-        setThumbStatus(`Done. Download each JPEG below.`);
-      }
-      setMadeThumbs(made);
-    } catch (e) {
-      setThumbStatus(null);
-      setError(e instanceof Error ? e.message : "Could not create thumbnails.");
-    } finally {
-      setThumbBusy(false);
-    }
-  }
-
   /** Throw away the current video so the camera recorder shows again. */
   function recordAgain() {
     playerRef.current?.pause();
@@ -634,72 +594,86 @@ export function WhiteboardCovers() {
     mixRef.current?.dispose();
   }, []);
 
-  async function makeAllVideos() {
-    if (!image || !video || names.length === 0) return;
+  async function makeAll() {
+    if (!image || names.length === 0) return;
+    if (!wantVideos && !wantThumbs) return;
+    if (wantVideos && !video) return;
     cancelVideos.current = false;
     setError(null);
+    setMadeFiles([]);
     const made: MadeFile[] = [];
     const used = new Set<string>();
-    setMadeVideos([]);
+    const total = names.length;
+    const save = async (name: string, blob: Blob) => {
+      made.push({ name, blob });
+      if (saveDir) await writeToFolder(saveDir, name, blob);
+    };
     try {
-      for (let i = 0; i < names.length; i++) {
+      await document.fonts.ready;
+      for (let i = 0; i < total; i++) {
         if (cancelVideos.current) break;
-        const label = `Video ${i + 1} of ${names.length} (${names[i]})`;
-        setVideoProgress(label);
-        setVideoPercent(i / names.length);
-        const cover = renderWhiteboardCover(image, quad, options(names[i]), 1920);
-        const coverBlob = await canvasToBlob(cover, "image/jpeg", 0.92);
-        const coverUrl = URL.createObjectURL(coverBlob);
-        try {
-          const orientation = video.height > video.width ? "portrait" : "landscape";
-          const blob = await exportIntroductionVideo(
-            {
-              ...defaultCompositionProps,
-              videoSrc: video.url,
-              trimStartSeconds: trimStart,
-              durationInSeconds: Math.max(
-                MIN_KEEP,
-                video.durationSeconds - trimStart - trimEnd,
-              ),
-              photos: [],
-              orientation,
-              videoWidth: video.width,
-              videoHeight: video.height,
-              introThumbnailSrc: coverUrl,
-              introThumbnailEnabled: true,
-              // Just the first frame: it acts as the thumbnail, not an intro.
-              introThumbnailSeconds: 0.01,
-              introPlayButton: true,
-              videoVolume: voiceVolume,
-              musicEnabled: musicOn,
-              musicSrc: musicOn ? CHRISTMAS_SONG.src : null,
-              musicVolume,
-            },
-            (p) => {
-              setVideoProgress(`${label} — ${Math.round(p.progress * 100)}%`);
-              setVideoPercent((i + p.progress) / names.length);
-            },
-          );
-          let base = safeFileName(names[i]);
-          while (used.has(base.toLowerCase())) base += "-2";
-          used.add(base.toLowerCase());
-          made.push({ name: `${base}.mp4`, blob });
-          if (saveDir) await writeToFolder(saveDir, `${base}.mp4`, blob);
-        } finally {
-          URL.revokeObjectURL(coverUrl);
+        const label = `${i + 1} of ${total} (${names[i]})`;
+        setVideoProgress(`Making ${label}…`);
+        setVideoPercent(i / total);
+        await new Promise((r) => window.setTimeout(r, 20));
+        let base = safeFileName(names[i]);
+        while (used.has(base.toLowerCase())) base += "-2";
+        used.add(base.toLowerCase());
+
+        if (wantThumbs) {
+          const out = renderWhiteboardCover(image, quad, options(names[i]), THUMB_MAX);
+          await save(`${base}.jpg`, await canvasToBlob(out, "image/jpeg", 0.92));
+        }
+
+        if (wantVideos && video) {
+          const cover = renderWhiteboardCover(image, quad, options(names[i]), 1920);
+          const coverBlob = await canvasToBlob(cover, "image/jpeg", 0.92);
+          const coverUrl = URL.createObjectURL(coverBlob);
+          try {
+            const orientation = video.height > video.width ? "portrait" : "landscape";
+            const blob = await exportIntroductionVideo(
+              {
+                ...defaultCompositionProps,
+                videoSrc: video.url,
+                trimStartSeconds: trimStart,
+                durationInSeconds: Math.max(
+                  MIN_KEEP,
+                  video.durationSeconds - trimStart - trimEnd,
+                ),
+                photos: [],
+                orientation,
+                videoWidth: video.width,
+                videoHeight: video.height,
+                introThumbnailSrc: coverUrl,
+                introThumbnailEnabled: true,
+                // Just the first frame: it acts as the thumbnail, not an intro.
+                introThumbnailSeconds: 0.01,
+                introPlayButton: true,
+                videoVolume: voiceVolume,
+                musicEnabled: musicOn,
+                musicSrc: musicOn ? CHRISTMAS_SONG.src : null,
+                musicVolume,
+              },
+              (p) => {
+                setVideoProgress(`Video ${label} — ${Math.round(p.progress * 100)}%`);
+                setVideoPercent((i + p.progress) / total);
+              },
+            );
+            await save(`${base}.mp4`, blob);
+          } finally {
+            URL.revokeObjectURL(coverUrl);
+          }
         }
       }
       if (made.length > 0) {
-        setMadeVideos(made);
+        setMadeFiles(made);
         const where = saveDir
           ? `saved into “${saveDir.name}”`
-          : made.length === 1
-            ? "ready to download below"
-            : "ready — download each one below";
+          : "ready, download them below";
         setVideoProgress(
           cancelVideos.current
-            ? `Stopped — ${made.length} finished video(s) ${where}.`
-            : `Done — ${made.length} video(s) ${where}.`,
+            ? `Stopped. ${made.length} finished file(s) ${where}.`
+            : `Done. ${made.length} file(s) ${where}.`,
         );
         setVideoPercent(1);
       } else {
@@ -711,7 +685,7 @@ export function WhiteboardCovers() {
       setError(
         e instanceof Error
           ? e.message
-          : "Video export failed. Try Chrome or Edge, or a shorter video.",
+          : "Export failed. Try Chrome or Edge, or a shorter video.",
       );
     }
   }
@@ -1398,106 +1372,97 @@ export function WhiteboardCovers() {
       </section>
 
       <section className="space-y-3 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--panel-soft)] p-4">
-        <p className="font-display text-lg">Step 4: Make the videos</p>
+        <p className="font-display text-lg">Step 4: Make your files</p>
+        <p className="text-sm text-[var(--muted)]">
+          Choose what you want. You can make both, only the videos, or only the
+          thumbnail pictures. The thumbnails are JPEGs, handy for a link to a
+          website. The videos start with the thumbnail as their first frame.
+        </p>
+        <div className="space-y-1.5 text-sm font-semibold">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={wantVideos}
+              onChange={(e) => setWantVideos(e.target.checked)}
+            />
+            Videos (MP4): your video with each person&apos;s thumbnail at the front
+          </label>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={wantThumbs}
+              onChange={(e) => setWantThumbs(e.target.checked)}
+            />
+            Thumbnails only (JPEG): the whiteboard picture for each person
+          </label>
+        </div>
         <FolderPicker
           dir={saveDir}
           onPick={() => void pickFolder()}
           onClear={() => setSaveDir(null)}
         />
-        {convertMessage ? (
+        {!wantVideos && !wantThumbs ? (
+          <p className="text-sm text-[var(--muted)]">Check at least one option above.</p>
+        ) : wantVideos && convertMessage ? (
           <p className="text-sm text-[var(--muted)]">
             Waiting for your video to finish converting (see Step 1).
           </p>
-        ) : !video ? (
+        ) : wantVideos && !video ? (
           <p className="text-sm text-[var(--muted)]">
-            Upload your thank-you video in Step 1 to enable this.
+            Upload your thank-you video in Step 1 to make videos (or uncheck
+            Videos to make only thumbnails).
           </p>
         ) : !image ? (
           <p className="text-sm text-[var(--muted)]">
             Upload your whiteboard photo in Step 2 to enable this.
-          </p>
-        ) : null}
-          <button
-            type="button"
-            disabled={!image || !video || names.length === 0 || makingVideos || convertMessage !== null}
-            onClick={() => void makeAllVideos()}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--primary)] px-3 py-2.5 font-semibold text-white disabled:opacity-50"
-          >
-            <Clapperboard className="h-4 w-4" />
-            Make {names.length || ""} videos
-          </button>
-          {makingVideos ? (
-            <button
-              type="button"
-              onClick={() => {
-                cancelVideos.current = true;
-              }}
-              className="w-full rounded-[var(--radius-md)] border border-[var(--ink)] bg-white px-3 py-2 text-sm font-semibold"
-            >
-              Stop after this video
-            </button>
-          ) : null}
-          {videoProgress ? (
-            <div className="space-y-1">
-              <div className="h-2 w-full overflow-hidden rounded-full bg-white">
-                <div
-                  className="h-full bg-[var(--primary)] transition-all"
-                  style={{ width: `${Math.round(videoPercent * 100)}%` }}
-                />
-              </div>
-              <p className="text-sm text-[var(--muted)]">{videoProgress}</p>
-            </div>
-          ) : null}
-          {!saveDir ? <FileList files={madeVideos} /> : null}
-      </section>
-
-      <section className="space-y-3 rounded-[var(--radius-md)] border border-[var(--ink)] bg-white p-4">
-        <p className="font-display text-lg">Thumbnails only (JPEG)</p>
-        <p className="text-sm text-[var(--muted)]">
-          Just need the personalized whiteboard pictures and no videos? Use the
-          photo, names and drawings from Step 2 and download the finished
-          thumbnails as JPEG files. You don&apos;t need a video for this.
-        </p>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={!image || !activeName || thumbBusy}
-            onClick={() => void downloadThumbnails("current")}
-            className="inline-flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-white px-3 py-2 text-sm font-semibold disabled:opacity-50"
-          >
-            <ImagePlus className="h-4 w-4" />
-            {activeName ? `Download “${activeName}” (JPEG)` : "Download one (JPEG)"}
-          </button>
-          <button
-            type="button"
-            disabled={!image || names.length === 0 || thumbBusy}
-            onClick={() => void downloadThumbnails("all")}
-            className="inline-flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--yellow)] px-3 py-2 text-sm font-semibold disabled:opacity-50"
-          >
-            <ImagePlus className="h-4 w-4" />
-            {names.length > 1
-              ? `Make all ${names.length} thumbnails (JPEG)`
-              : "Download thumbnail (JPEG)"}
-          </button>
-        </div>
-        {!image ? (
-          <p className="text-sm text-[var(--muted)]">
-            Upload your whiteboard photo in Step 2 first.
           </p>
         ) : names.length === 0 ? (
           <p className="text-sm text-[var(--muted)]">
             Type at least one first name in Step 2.
           </p>
         ) : null}
-        <FolderPicker
-          dir={saveDir}
-          onPick={() => void pickFolder()}
-          onClear={() => setSaveDir(null)}
-        />
-        {thumbStatus ? (
-          <p className="text-sm text-[var(--muted)]">{thumbStatus}</p>
+        <button
+          type="button"
+          disabled={
+            !image ||
+            names.length === 0 ||
+            (!wantVideos && !wantThumbs) ||
+            (wantVideos && (!video || convertMessage !== null)) ||
+            makingVideos
+          }
+          onClick={() => void makeAll()}
+          className="inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--primary)] px-3 py-2.5 font-semibold text-white disabled:opacity-50"
+        >
+          <Clapperboard className="h-4 w-4" />
+          {wantVideos && wantThumbs
+            ? `Make ${names.length || ""} videos + ${names.length || ""} thumbnails`
+            : wantVideos
+              ? `Make ${names.length || ""} videos`
+              : `Make ${names.length || ""} thumbnails`}
+        </button>
+        {makingVideos ? (
+          <button
+            type="button"
+            onClick={() => {
+              cancelVideos.current = true;
+            }}
+            className="w-full rounded-[var(--radius-md)] border border-[var(--ink)] bg-white px-3 py-2 text-sm font-semibold"
+          >
+            Stop after this one
+          </button>
         ) : null}
-        {!saveDir && madeThumbs.length > 1 ? <FileList files={madeThumbs} /> : null}
+        {videoProgress ? (
+          <div className="space-y-1">
+            <div className="h-2 w-full overflow-hidden rounded-full bg-white">
+              <div
+                className="h-full bg-[var(--primary)] transition-all"
+                style={{ width: `${Math.round(videoPercent * 100)}%` }}
+              />
+            </div>
+            <p className="text-sm text-[var(--muted)]">{videoProgress}</p>
+          </div>
+        ) : null}
+        {!saveDir ? <FileList files={madeFiles} /> : null}
       </section>
     </div>
   );

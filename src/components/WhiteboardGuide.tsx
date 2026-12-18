@@ -74,8 +74,8 @@ const STEPS: { title: string; body: string }[] = [
     body: "Press play on your video. If you want background music, turn it on and slide the volume until the music stays quietly behind your voice.",
   },
   {
-    title: "Press “Make videos” (Step 4 below)",
-    body: "The tool builds one video for every name. Each video starts with that person's own whiteboard picture as the thumbnail, then plays your video. Tip: click “Save straight into a folder” first and pick a folder on your computer, and every video is saved right there. Otherwise each video gets its own Download button.",
+    title: "Choose what to make, then press the button (Step 4 below)",
+    body: "Pick videos, thumbnails only (JPEGs, great for a link to a website), or both. The tool builds one file for every name. Each video starts with that person's own whiteboard picture as the thumbnail, then plays your video. Tip: click “Save straight into a folder” first and pick a folder on your computer, and every video is saved right there. Otherwise each video gets its own Download button.",
   },
   {
     title: "Send them",
