@@ -86,6 +86,7 @@ const CHRISTMAS_SONG = {
 const MUSIC_SAMPLE_SECONDS = 30;
 
 const PREVIEW_MAX = 1400;
+const THUMB_MAX = 2400;
 
 function safeFileName(name: string) {
   return name.replace(/[\\/:*?"<>|]+/g, "").trim() || "customer";
@@ -151,6 +152,8 @@ export function WhiteboardCovers() {
   const [voiceVolume, setVoiceVolume] = useState(1);
   const playerRef = useRef<HTMLVideoElement>(null);
   /** Seconds cut from the start / end of the video (simple trim). */
+  const [thumbBusy, setThumbBusy] = useState(false);
+  const [thumbStatus, setThumbStatus] = useState<string | null>(null);
   const [previewCover, setPreviewCover] = useState<string | null>(null);
   /** Player is paused at the (trimmed) start: show the cover like the real video does. */
   const [atStart, setAtStart] = useState(true);
@@ -398,6 +401,47 @@ export function WhiteboardCovers() {
   function stopMix() {
     mixRef.current?.dispose();
     mixRef.current = null;
+  }
+
+  async function downloadThumbnails(only: "current" | "all") {
+    if (!image) return;
+    const list = only === "current" ? [activeName] : names;
+    if (list.length === 0 || list.some((n) => !n)) return;
+    setThumbBusy(true);
+    setThumbStatus(null);
+    try {
+      await document.fonts.ready;
+      const entries: { name: string; data: Uint8Array }[] = [];
+      const used = new Set<string>();
+      for (let i = 0; i < list.length; i++) {
+        setThumbStatus(`Creating ${i + 1} of ${list.length}…`);
+        await new Promise((r) => window.setTimeout(r, 20));
+        const out = renderWhiteboardCover(image, quad, options(list[i]), THUMB_MAX);
+        const blob = await canvasToBlob(out, "image/jpeg", 0.92);
+        let base = safeFileName(list[i]);
+        while (used.has(base.toLowerCase())) base += "-2";
+        used.add(base.toLowerCase());
+        if (list.length === 1) {
+          downloadBlob(blob, `${base}.jpg`);
+        } else {
+          entries.push({
+            name: `${base}.jpg`,
+            data: new Uint8Array(await blob.arrayBuffer()),
+          });
+        }
+      }
+      if (list.length > 1) downloadBlob(createZip(entries), "thumbnails.zip");
+      setThumbStatus(
+        list.length === 1
+          ? "Done. Your JPEG was downloaded."
+          : `Done. ${list.length} JPEGs are in thumbnails.zip.`,
+      );
+    } catch (e) {
+      setThumbStatus(null);
+      setError(e instanceof Error ? e.message : "Could not create thumbnails.");
+    } finally {
+      setThumbBusy(false);
+    }
   }
 
   /** Throw away the current video so the camera recorder shows again. */
@@ -1272,6 +1316,49 @@ export function WhiteboardCovers() {
               <p className="text-sm text-[var(--muted)]">{videoProgress}</p>
             </div>
           ) : null}
+      </section>
+
+      <section className="space-y-3 rounded-[var(--radius-md)] border border-[var(--ink)] bg-white p-4">
+        <p className="font-display text-lg">Thumbnails only (JPEG)</p>
+        <p className="text-sm text-[var(--muted)]">
+          Just need the personalized whiteboard pictures and no videos? Use the
+          photo, names and drawings from Step 2 and download the finished
+          thumbnails as JPEG files. You don&apos;t need a video for this.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={!image || !activeName || thumbBusy}
+            onClick={() => void downloadThumbnails("current")}
+            className="inline-flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-white px-3 py-2 text-sm font-semibold disabled:opacity-50"
+          >
+            <ImagePlus className="h-4 w-4" />
+            {activeName ? `Download “${activeName}” (JPEG)` : "Download one (JPEG)"}
+          </button>
+          <button
+            type="button"
+            disabled={!image || names.length === 0 || thumbBusy}
+            onClick={() => void downloadThumbnails("all")}
+            className="inline-flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--yellow)] px-3 py-2 text-sm font-semibold disabled:opacity-50"
+          >
+            <ImagePlus className="h-4 w-4" />
+            {names.length > 1
+              ? `Download all ${names.length} thumbnails (ZIP of JPEGs)`
+              : "Download thumbnail (JPEG)"}
+          </button>
+        </div>
+        {!image ? (
+          <p className="text-sm text-[var(--muted)]">
+            Upload your whiteboard photo in Step 2 first.
+          </p>
+        ) : names.length === 0 ? (
+          <p className="text-sm text-[var(--muted)]">
+            Type at least one first name in Step 2.
+          </p>
+        ) : null}
+        {thumbStatus ? (
+          <p className="text-sm text-[var(--muted)]">{thumbStatus}</p>
+        ) : null}
       </section>
     </div>
   );
