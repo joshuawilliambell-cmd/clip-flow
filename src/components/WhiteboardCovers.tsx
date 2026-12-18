@@ -102,6 +102,42 @@ function downloadBlob(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
+/** Copy of a cover with the translucent "play" button on top (same look as in the videos). */
+function withPlayButton(src: HTMLCanvasElement): HTMLCanvasElement {
+  const out = document.createElement("canvas");
+  out.width = src.width;
+  out.height = src.height;
+  const g = out.getContext("2d");
+  if (!g) return src;
+  g.drawImage(src, 0, 0);
+  const size = Math.min(out.width, out.height) * 0.22;
+  const k = size / 100;
+  const cx = out.width / 2;
+  const cy = out.height / 2;
+  g.save();
+  g.translate(cx - size / 2, cy - size / 2);
+  g.shadowColor = "rgba(0,0,0,0.35)";
+  g.shadowBlur = 8 * k;
+  g.shadowOffsetY = 2 * k;
+  g.beginPath();
+  g.arc(50 * k, 50 * k, 47 * k, 0, Math.PI * 2);
+  g.fillStyle = "rgba(255,255,255,0.35)";
+  g.fill();
+  g.shadowColor = "transparent";
+  g.lineWidth = 3 * k;
+  g.strokeStyle = "rgba(255,255,255,0.85)";
+  g.stroke();
+  g.beginPath();
+  g.moveTo(40 * k, 30 * k);
+  g.lineTo(40 * k, 70 * k);
+  g.lineTo(72 * k, 50 * k);
+  g.closePath();
+  g.fillStyle = "rgba(255,255,255,0.9)";
+  g.fill();
+  g.restore();
+  return out;
+}
+
 function canvasToBlob(
   canvas: HTMLCanvasElement,
   type: string,
@@ -341,7 +377,7 @@ export function WhiteboardCovers() {
         canvas.width = out.width;
         canvas.height = out.height;
         canvas.getContext("2d")?.drawImage(out, 0, 0);
-        setPreviewCover(out.toDataURL("image/jpeg", 0.8));
+        setPreviewCover(withPlayButton(out).toDataURL("image/jpeg", 0.8));
         setError(null);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Could not draw preview.");
@@ -622,7 +658,10 @@ export function WhiteboardCovers() {
 
         if (wantThumbs) {
           const out = renderWhiteboardCover(image, quad, options(names[i]), THUMB_MAX);
-          await save(`${base}.jpg`, await canvasToBlob(out, "image/jpeg", 0.92));
+          await save(
+            `${base}.jpg`,
+            await canvasToBlob(withPlayButton(out), "image/jpeg", 0.92),
+          );
         }
 
         if (wantVideos && video) {
@@ -1393,7 +1432,7 @@ export function WhiteboardCovers() {
               checked={wantThumbs}
               onChange={(e) => setWantThumbs(e.target.checked)}
             />
-            Thumbnails only (JPEG): the whiteboard picture for each person
+            Thumbnails only (JPEG): the whiteboard picture for each person, with the play button
           </label>
         </div>
         <FolderPicker
