@@ -75,11 +75,11 @@ const STEPS: { title: string; body: string }[] = [
   },
   {
     title: "Press “Make videos” (Step 4 below)",
-    body: "The tool builds one video for every name. Each video starts with that person's own whiteboard picture as the thumbnail, then plays your video. You get all of them in one ZIP file to download.",
+    body: "The tool builds one video for every name. Each video starts with that person's own whiteboard picture as the thumbnail, then plays your video. Tip: click “Save straight into a folder” first and pick a folder on your computer, and every video is saved right there. Otherwise each video gets its own Download button.",
   },
   {
     title: "Send them",
-    body: "Unzip the file and send each customer the video with their name on it. They think it was made just for them, but you only recorded once.",
+    body: "Send each customer the video with their name on it. They think it was made just for them, but you only recorded once.",
   },
 ];
 

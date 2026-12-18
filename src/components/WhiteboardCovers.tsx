@@ -23,7 +23,6 @@ import {
   type Quad,
   type WhiteboardOptions,
 } from "@/lib/whiteboard-render";
-import { createZip } from "@/lib/zip";
 import { WhiteboardGuide } from "@/components/WhiteboardGuide";
 import { WebcamRecorder } from "@/components/WebcamRecorder";
 
@@ -117,6 +116,117 @@ function canvasToBlob(
   });
 }
 
+type DirHandle = {
+  name: string;
+  getFileHandle(
+    name: string,
+    opts: { create: boolean },
+  ): Promise<{
+    createWritable(): Promise<{
+      write(data: Blob): Promise<void>;
+      close(): Promise<void>;
+    }>;
+  }>;
+};
+
+type MadeFile = { name: string; blob: Blob };
+
+function canPickFolder(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof (window as unknown as { showDirectoryPicker?: unknown })
+      .showDirectoryPicker === "function"
+  );
+}
+
+async function writeToFolder(dir: DirHandle, name: string, blob: Blob) {
+  const handle = await dir.getFileHandle(name, { create: true });
+  const w = await handle.createWritable();
+  await w.write(blob);
+  await w.close();
+}
+
+/** Download several files one after another (no ZIP). */
+async function downloadEach(files: MadeFile[]) {
+  for (const f of files) {
+    downloadBlob(f.blob, f.name);
+    await new Promise((r) => window.setTimeout(r, 500));
+  }
+}
+
+function FolderPicker({
+  dir,
+  onPick,
+  onClear,
+}: {
+  dir: DirHandle | null;
+  onPick: () => void;
+  onClear: () => void;
+}) {
+  if (!canPickFolder()) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <button
+        type="button"
+        onClick={onPick}
+        className="rounded-[var(--radius-md)] border border-[var(--ink)] bg-white px-3 py-1.5 font-semibold"
+      >
+        {dir ? "Change save folder" : "Save straight into a folder (optional)"}
+      </button>
+      {dir ? (
+        <>
+          <span>
+            Saving into <strong>{dir.name}</strong>
+          </span>
+          <button type="button" onClick={onClear} className="underline">
+            Stop using folder
+          </button>
+        </>
+      ) : (
+        <span className="text-[var(--muted)]">
+          Pick a folder once and every file lands there. No ZIP, no unzipping.
+        </span>
+      )}
+    </div>
+  );
+}
+
+function FileList({ files }: { files: MadeFile[] }) {
+  if (files.length === 0) return null;
+  return (
+    <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-white p-3">
+      <ul className="space-y-1.5">
+        {files.map((f) => (
+          <li key={f.name} className="flex items-center justify-between gap-3 text-sm">
+            <span className="truncate font-semibold">{f.name}</span>
+            <button
+              type="button"
+              onClick={() => downloadBlob(f.blob, f.name)}
+              className="shrink-0 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--yellow)] px-2.5 py-1 text-xs font-semibold"
+            >
+              Download
+            </button>
+          </li>
+        ))}
+      </ul>
+      {files.length > 1 ? (
+        <button
+          type="button"
+          onClick={() => void downloadEach(files)}
+          className="w-full rounded-[var(--radius-md)] border border-[var(--ink)] bg-white px-3 py-2 text-sm font-semibold"
+        >
+          Download all {files.length} (separate files)
+        </button>
+      ) : null}
+      {files.length > 1 ? (
+        <p className="text-xs text-[var(--muted)]">
+          If your browser asks to allow multiple downloads, choose Allow.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export function WhiteboardCovers() {
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   const [quad, setQuad] = useState<Quad>(DEFAULT_QUAD);
@@ -152,6 +262,9 @@ export function WhiteboardCovers() {
   const [voiceVolume, setVoiceVolume] = useState(1);
   const playerRef = useRef<HTMLVideoElement>(null);
   /** Seconds cut from the start / end of the video (simple trim). */
+  const [saveDir, setSaveDir] = useState<DirHandle | null>(null);
+  const [madeVideos, setMadeVideos] = useState<MadeFile[]>([]);
+  const [madeThumbs, setMadeThumbs] = useState<MadeFile[]>([]);
   const [thumbBusy, setThumbBusy] = useState(false);
   const [thumbStatus, setThumbStatus] = useState<string | null>(null);
   const [previewCover, setPreviewCover] = useState<string | null>(null);
@@ -403,6 +516,19 @@ export function WhiteboardCovers() {
     mixRef.current = null;
   }
 
+  async function pickFolder() {
+    try {
+      const dir = await (
+        window as unknown as {
+          showDirectoryPicker: (o: { mode: "readwrite" }) => Promise<DirHandle>;
+        }
+      ).showDirectoryPicker({ mode: "readwrite" });
+      setSaveDir(dir);
+    } catch {
+      /* user cancelled the folder picker */
+    }
+  }
+
   async function downloadThumbnails(only: "current" | "all") {
     if (!image) return;
     const list = only === "current" ? [activeName] : names;
@@ -411,8 +537,9 @@ export function WhiteboardCovers() {
     setThumbStatus(null);
     try {
       await document.fonts.ready;
-      const entries: { name: string; data: Uint8Array }[] = [];
+      const made: MadeFile[] = [];
       const used = new Set<string>();
+      setMadeThumbs([]);
       for (let i = 0; i < list.length; i++) {
         setThumbStatus(`Creating ${i + 1} of ${list.length}…`);
         await new Promise((r) => window.setTimeout(r, 20));
@@ -421,21 +548,18 @@ export function WhiteboardCovers() {
         let base = safeFileName(list[i]);
         while (used.has(base.toLowerCase())) base += "-2";
         used.add(base.toLowerCase());
-        if (list.length === 1) {
-          downloadBlob(blob, `${base}.jpg`);
-        } else {
-          entries.push({
-            name: `${base}.jpg`,
-            data: new Uint8Array(await blob.arrayBuffer()),
-          });
-        }
+        made.push({ name: `${base}.jpg`, blob });
+        if (saveDir) await writeToFolder(saveDir, `${base}.jpg`, blob);
       }
-      if (list.length > 1) downloadBlob(createZip(entries), "thumbnails.zip");
-      setThumbStatus(
-        list.length === 1
-          ? "Done. Your JPEG was downloaded."
-          : `Done. ${list.length} JPEGs are in thumbnails.zip.`,
-      );
+      if (saveDir) {
+        setThumbStatus(`Done. ${made.length} JPEG(s) saved into “${saveDir.name}”.`);
+      } else if (made.length === 1) {
+        downloadBlob(made[0].blob, made[0].name);
+        setThumbStatus("Done. Your JPEG was downloaded.");
+      } else {
+        setThumbStatus(`Done. Download each JPEG below.`);
+      }
+      setMadeThumbs(made);
     } catch (e) {
       setThumbStatus(null);
       setError(e instanceof Error ? e.message : "Could not create thumbnails.");
@@ -514,8 +638,9 @@ export function WhiteboardCovers() {
     if (!image || !video || names.length === 0) return;
     cancelVideos.current = false;
     setError(null);
-    const entries: { name: string; data: Uint8Array }[] = [];
+    const made: MadeFile[] = [];
     const used = new Set<string>();
+    setMadeVideos([]);
     try {
       for (let i = 0; i < names.length; i++) {
         if (cancelVideos.current) break;
@@ -558,21 +683,23 @@ export function WhiteboardCovers() {
           let base = safeFileName(names[i]);
           while (used.has(base.toLowerCase())) base += "-2";
           used.add(base.toLowerCase());
-          entries.push({
-            name: `${base}.mp4`,
-            data: new Uint8Array(await blob.arrayBuffer()),
-          });
+          made.push({ name: `${base}.mp4`, blob });
+          if (saveDir) await writeToFolder(saveDir, `${base}.mp4`, blob);
         } finally {
           URL.revokeObjectURL(coverUrl);
         }
       }
-      if (entries.length > 0) {
-        setVideoProgress("Packaging ZIP…");
-        downloadBlob(createZip(entries), "thank-you-videos.zip");
+      if (made.length > 0) {
+        setMadeVideos(made);
+        const where = saveDir
+          ? `saved into “${saveDir.name}”`
+          : made.length === 1
+            ? "ready to download below"
+            : "ready — download each one below";
         setVideoProgress(
           cancelVideos.current
-            ? `Stopped — downloaded ${entries.length} finished video(s).`
-            : `Done — ${entries.length} videos downloaded.`,
+            ? `Stopped — ${made.length} finished video(s) ${where}.`
+            : `Done — ${made.length} video(s) ${where}.`,
         );
         setVideoPercent(1);
       } else {
@@ -1272,6 +1399,11 @@ export function WhiteboardCovers() {
 
       <section className="space-y-3 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--panel-soft)] p-4">
         <p className="font-display text-lg">Step 4: Make the videos</p>
+        <FolderPicker
+          dir={saveDir}
+          onPick={() => void pickFolder()}
+          onClear={() => setSaveDir(null)}
+        />
         {convertMessage ? (
           <p className="text-sm text-[var(--muted)]">
             Waiting for your video to finish converting (see Step 1).
@@ -1292,7 +1424,7 @@ export function WhiteboardCovers() {
             className="inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-[var(--primary)] px-3 py-2.5 font-semibold text-white disabled:opacity-50"
           >
             <Clapperboard className="h-4 w-4" />
-            Make {names.length || ""} videos (ZIP)
+            Make {names.length || ""} videos
           </button>
           {makingVideos ? (
             <button
@@ -1316,6 +1448,7 @@ export function WhiteboardCovers() {
               <p className="text-sm text-[var(--muted)]">{videoProgress}</p>
             </div>
           ) : null}
+          {!saveDir ? <FileList files={madeVideos} /> : null}
       </section>
 
       <section className="space-y-3 rounded-[var(--radius-md)] border border-[var(--ink)] bg-white p-4">
@@ -1343,7 +1476,7 @@ export function WhiteboardCovers() {
           >
             <ImagePlus className="h-4 w-4" />
             {names.length > 1
-              ? `Download all ${names.length} thumbnails (ZIP of JPEGs)`
+              ? `Make all ${names.length} thumbnails (JPEG)`
               : "Download thumbnail (JPEG)"}
           </button>
         </div>
@@ -1356,9 +1489,15 @@ export function WhiteboardCovers() {
             Type at least one first name in Step 2.
           </p>
         ) : null}
+        <FolderPicker
+          dir={saveDir}
+          onPick={() => void pickFolder()}
+          onClear={() => setSaveDir(null)}
+        />
         {thumbStatus ? (
           <p className="text-sm text-[var(--muted)]">{thumbStatus}</p>
         ) : null}
+        {!saveDir && madeThumbs.length > 1 ? <FileList files={madeThumbs} /> : null}
       </section>
     </div>
   );
