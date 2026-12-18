@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Permanent_Marker } from "next/font/google";
-import { Clapperboard, ImagePlus, Music2, Pause, Play } from "lucide-react";
+import { Camera, Clapperboard, ImagePlus, Music2, Pause, Play } from "lucide-react";
 import { createQuietAudio, type QuietAudio } from "@/lib/quiet-audio";
 import { VIDEO_TEMPLATE } from "@/lib/template";
 import { convertToH264Mp4 } from "@/lib/convert-video";
@@ -151,6 +151,9 @@ export function WhiteboardCovers() {
   const [voiceVolume, setVoiceVolume] = useState(1);
   const playerRef = useRef<HTMLVideoElement>(null);
   /** Seconds cut from the start / end of the video (simple trim). */
+  const [previewCover, setPreviewCover] = useState<string | null>(null);
+  /** Player is paused at the (trimmed) start: show the cover like the real video does. */
+  const [atStart, setAtStart] = useState(true);
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(0);
   const mixRef = useRef<QuietAudio | null>(null);
@@ -223,6 +226,7 @@ export function WhiteboardCovers() {
         canvas.width = out.width;
         canvas.height = out.height;
         canvas.getContext("2d")?.drawImage(out, 0, 0);
+        setPreviewCover(out.toDataURL("image/jpeg", 0.8));
         setError(null);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Could not draw preview.");
@@ -394,6 +398,27 @@ export function WhiteboardCovers() {
   function stopMix() {
     mixRef.current?.dispose();
     mixRef.current = null;
+  }
+
+  /** Throw away the current video so the camera recorder shows again. */
+  function recordAgain() {
+    playerRef.current?.pause();
+    stopMix();
+    setError(null);
+    setConvertNote(null);
+    setTrimStart(0);
+    setTrimEnd(0);
+    setVideo((prev) => {
+      if (prev) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+    window.setTimeout(
+      () =>
+        document
+          .getElementById("record-with-camera")
+          ?.scrollIntoView({ behavior: "smooth", block: "center" }),
+      50,
+    );
   }
 
   function toggleSample() {
@@ -647,6 +672,17 @@ export function WhiteboardCovers() {
             <Clapperboard className="h-4 w-4" />
             {video ? "Change video" : "Upload video"}
           </button>
+          {video ? (
+            <button
+              type="button"
+              onClick={recordAgain}
+              disabled={convertMessage !== null}
+              className="inline-flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--ink)] bg-white px-3 py-2 text-sm font-semibold disabled:opacity-60"
+            >
+              <Camera className="h-4 w-4" />
+              Re-record with camera
+            </button>
+          ) : null}
           <input
             ref={videoFileRef}
             type="file"
@@ -1015,6 +1051,7 @@ export function WhiteboardCovers() {
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
           <div>
             {video ? (
+              <div className="relative">
               <video
                 ref={playerRef}
                 src={video.url}
@@ -1027,6 +1064,7 @@ export function WhiteboardCovers() {
                 }}
                 onPlay={(e) => {
                   const el = e.currentTarget;
+                  setAtStart(false);
                   const endAt = video.durationSeconds - trimEnd;
                   if (el.currentTime < trimStart || el.currentTime >= endAt - 0.1) {
                     el.currentTime = trimStart;
@@ -1043,9 +1081,32 @@ export function WhiteboardCovers() {
                     stopMix();
                   }
                 }}
-                onPause={pauseMix}
+                onPause={(e) => {
+                  pauseMix();
+                  setAtStart(e.currentTarget.currentTime <= trimStart + 0.05);
+                }}
+                onSeeked={(e) =>
+                  setAtStart(
+                    e.currentTarget.paused &&
+                      e.currentTarget.currentTime <= trimStart + 0.05,
+                  )
+                }
                 onEnded={stopMix}
               />
+              {atStart && previewCover ? (
+                <div className="pointer-events-none absolute inset-x-0 top-0 bottom-12 flex items-center justify-center overflow-hidden rounded-t-[var(--radius-md)] bg-black">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={previewCover}
+                    alt="Cover shown at the start of every video"
+                    className="max-h-full max-w-full object-contain"
+                  />
+                  <span className="absolute left-2 top-2 rounded bg-black/70 px-2 py-1 text-xs font-semibold text-white">
+                    Cover (first frame of each video)
+                  </span>
+                </div>
+              ) : null}
+              </div>
             ) : (
               <div className="flex h-48 items-center justify-center rounded-[var(--radius-md)] border-2 border-dashed border-[var(--border-strong)] bg-white px-4 text-center text-sm text-[var(--muted)]">
                 {convertMessage
